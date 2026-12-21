@@ -1,0 +1,56 @@
+# Enterprise Manager
+A full-stack portfolio demo for inventory, sales and stock operations. The original business concept draws on hands-on restaurant operations experience; the implementation was built with AI assistance for study and demonstration.
+
+## Why it exists
+Small businesses need accurate stock and sales data. This prototype illustrates a transaction-safe workflow, role-based API checks, low-stock alerts and audit history rather than a production accounting or payment system.
+
+## Run locally (free)
+Python 3.12:
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn app:app --reload
+```
+Open http://127.0.0.1:8000. Select Manager or Viewer in the sidebar. This is deliberately a public-demo role selector, not real authentication. No account, API key or paid service is required.
+
+## Architecture
+```mermaid
+flowchart LR
+ UI[HTML / CSS / JavaScript dashboard] --> API[FastAPI REST endpoints]
+ API --> ACL[Demo role checks]
+ ACL --> TX[SQLite transactions]
+ TX --> P[Products]
+ TX --> S[Sales]
+ TX --> L[Stock ledger]
+```
+- SQLite transactions with BEGIN IMMEDIATE prevent overselling in concurrent requests.
+- Price stored in integer cents, not floats.
+- Sale references prevent duplicate writes; conflicts and invalid inputs fail explicitly.
+- Stock ledger records receipts and sales, with category metrics and reorder thresholds.
+- OpenAPI documentation at /docs.
+
+## Tests
+```bash
+python -m unittest discover -s tests -v
+```
+The GitHub Actions workflow performs this test suite on push. Docker is optional: `docker build -t enterprise-manager .` then `docker run --rm -p 8000:8000 enterprise-manager`.
+
+## Boundaries
+All data is fictional. The demo database is shared locally, not real customer data. Demo tokens are in memory and roles are openly selectable, so this is **not production authentication**. For production, replace the demo session with a proper identity provider, add tenancy, rate limits, user management, backups and financial controls. SQLite persists to local disk; hosting on an ephemeral filesystem resets data on restart. No actual payments are collected.
+
+### Browser integration checks
+The separate GitHub Actions browser job installs Chromium, starts the API with a temporary SQLite database, and exercises the real UI. It also captures desktop and mobile screenshots.
+
+To run locally:
+```bash
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium
+python -m unittest discover -s e2e -v
+```
+
+Browser checks were authored but remain pending until they execute in a supported Chromium environment. See the repository's Actions tab for actual results. No paid platform or service is required for local execution.
+
+### Optional free online demo
+A free Render web service can run the FastAPI app with build command `pip install -r requirements.txt` and start command `uvicorn app:app --host 0.0.0.0 --port $PORT`. Select the Free instance only. Free services have resource limits, may sleep and may lose local SQLite data after restarts. These are fictional shared demo records; never enter real business data. Deployment has not been verified yet.

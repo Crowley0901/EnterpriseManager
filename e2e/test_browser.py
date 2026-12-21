@@ -27,7 +27,8 @@ class EnterpriseUI(unittest.TestCase):
     def test_mobile_overview(self):
         with browser_session("ENTERPRISE_DB",{"width":390,"height":844}) as (page,url,errors):
             page.goto(url);expect(page.locator("#metrics .metric")).to_have_count(4)
-            self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
             Path("screenshots").mkdir(exist_ok=True)
             page.screenshot(path="screenshots/enterprise-mobile.png",full_page=True)
+            overflowing=page.evaluate("Array.from(document.querySelectorAll('body,aside,main,nav,.view,.panel,.metrics,.table-wrap')).filter(x=>x.getBoundingClientRect().right>innerWidth+1).map(x=>[x.tagName,x.className,x.getBoundingClientRect().right])")
+            self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"),overflowing)
             self.assertFalse(errors,errors)

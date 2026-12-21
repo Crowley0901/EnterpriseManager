@@ -4,6 +4,14 @@ A full-stack portfolio demo for inventory, sales and stock operations. The origi
 ## Why it exists
 Small businesses need accurate stock and sales data. This prototype illustrates a transaction-safe workflow, role-based API checks, low-stock alerts and audit history rather than a production accounting or payment system.
 
+## Screenshots
+
+Captured from the running application by the [automated browser tests](https://github.com/Crowley0901/EnterpriseManager/actions/runs/50920681435); all records are fictional.
+
+![Desktop dashboard](docs/screenshots/enterprise-dashboard.webp)
+
+[View the mobile screenshot](docs/screenshots/enterprise-mobile.webp)
+
 ## Run locally (free)
 Python 3.12:
 ```bash
@@ -50,7 +58,7 @@ python -m playwright install chromium
 python -m unittest discover -s e2e -v
 ```
 
-Browser checks were authored but remain pending until they execute in a supported Chromium environment. See the repository's Actions tab for actual results. No paid platform or service is required for local execution.
+The desktop and mobile browser checks passed in [GitHub Actions](https://github.com/Crowley0901/EnterpriseManager/actions). See the workflow for current results. No paid platform or service is required for local execution.
 
 ### Optional free online demo
 A free Render web service can run the FastAPI app with build command `pip install -r requirements.txt` and start command `uvicorn app:app --host 0.0.0.0 --port $PORT`. Select the Free instance only. Free services have resource limits, may sleep and may lose local SQLite data after restarts. These are fictional shared demo records; never enter real business data. Deployment has not been verified yet.

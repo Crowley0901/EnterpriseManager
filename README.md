@@ -1,6 +1,8 @@
 # Enterprise Manager
 A full-stack portfolio demo for inventory, sales and stock operations. The original business concept draws on hands-on restaurant operations experience; the implementation was built with AI assistance for study and demonstration.
 
+**[Launch the live Enterprise Manager demo](https://enterprisemanager.onrender.com)** · Fictional data; the free service may take a moment to wake up.
+
 ## Why it exists
 Small businesses need accurate stock and sales data. This prototype illustrates a transaction-safe workflow, role-based API checks, low-stock alerts and audit history rather than a production accounting or payment system.
 
@@ -61,4 +63,4 @@ python -m unittest discover -s e2e -v
 The desktop and mobile browser checks passed in [GitHub Actions](https://github.com/Crowley0901/EnterpriseManager/actions). See the workflow for current results. No paid platform or service is required for local execution.
 
 ### Optional free online demo
-A free Render web service can run the FastAPI app with build command `pip install -r requirements.txt` and start command `uvicorn app:app --host 0.0.0.0 --port $PORT`. Select the Free instance only. Free services have resource limits, may sleep and may lose local SQLite data after restarts. These are fictional shared demo records; never enter real business data. Deployment has not been verified yet.
+A free Render web service can run the FastAPI app with build command `pip install -r requirements.txt` and start command `uvicorn app:app --host 0.0.0.0 --port $PORT`. Select the Free instance only. Free services have resource limits, may sleep and may lose local SQLite data after restarts. These are fictional shared demo records; never enter real business data. The public deployment is hosted on Render using the repository Dockerfile.

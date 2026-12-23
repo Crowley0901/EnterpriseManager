@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise Manager — Operations</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div id="login" class="login-shell" hidden>
+  <section class="login-panel"><div class="brand"><span class="logomark">E</span> Enterprise Manager</div>
+    <h1>Welcome back.</h1><p>Sign in to your operations workspace.</p>
+    <form id="login-form"><label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Sign in</button><p id="login-error" role="alert"></p>
+    </form><small>Local workspace · no public demo credentials</small>
+  </section>
+  <section class="login-art"><div class="art-copy"><h2>Run your business with clarity.</h2><p>Point of sale, inventory, supplier receipts and cash reconciliation in one workspace.</p></div><div class="art-grid"><div><small>Inventory</small><strong>Stock movements</strong></div><div><small>Point of sale</small><strong>Transaction-safe</strong></div><div><small>Cash control</small><strong>Reconciliation</strong></div><div><small>Access</small><strong>Branch permissions</strong></div></div></section>
+</div>
+<div id="workspace" class="workspace" hidden>
+<aside class="sidebar"><div class="brand"><span class="logomark">E</span><span>Enterprise<br><small>Manager</small></span></div>
+  <div class="branch-select"><label for="branch">Workspace</label><select id="branch"></select></div>
+  <nav id="nav" aria-label="Workspace navigation"></nav>
+  <div class="sidebar-footer"><span id="identity"></span><button id="logout" class="ghost">Sign out</button></div>
+</aside>
+<main><header><div><div class="eyebrow" id="context">Operations</div><h1 id="page-title">Overview</h1></div><span class="status" id="shift-status"></span></header>
+  <div id="notice" role="status" hidden></div><div id="content" aria-live="polite"></div>
+</main></div>
+<template id="empty"><p class="empty">No records match this view.</p></template>
+</body></html>

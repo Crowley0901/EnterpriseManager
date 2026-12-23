@@ -103,5 +103,49 @@ class BrowserTests(unittest.TestCase):
         if path:
             page.screenshot(path=str(Path(path)/"mobile.png"),full_page=True)
 
+    def test_operations_transfer_return_expense(self):
+        page=self.signed_in({"width":1440,"height":900})
+        page.get_by_role("button",name="Cash register",exact=True).click()
+        # Open a shift if the earlier browser workflow closed it.
+        expect(page.get_by_role("heading",name="Current shift")).to_be_visible()
+        if page.get_by_role("button",name="Open cash shift",exact=True).is_visible():
+            page.get_by_label("Opening cash (USD)",exact=True).fill("100")
+            page.get_by_role("button",name="Open cash shift",exact=True).click()
+            expect(page.get_by_role("status").filter(has_text="Shift opened")).to_be_visible()
+        page.get_by_role("button",name="Returns",exact=True).click()
+        page.get_by_label("Original sale",exact=True).select_option(value="1")
+        page.get_by_label("Return quantity for House coffee",exact=True).fill("1")
+        page.get_by_label("Return reason",exact=True).fill("Resellable sample item")
+        expect(page.locator("#return-total")).to_have_text("$4.50")
+        page.get_by_role("button",name="Record return",exact=True).click()
+        expect(page.get_by_role("status").filter(has_text="Return #")).to_be_visible()
+        expect(page.get_by_role("cell",name="Resellable sample item",exact=True)).to_be_visible()
+        path=os.environ.get("EM_SCREENSHOTS")
+        if path:
+            page.screenshot(path=str(Path(path)/"returns.png"),full_page=True)
+        page.get_by_role("button",name="Transfers",exact=True).click()
+        page.get_by_label("Transfer product",exact=True).select_option(value="1")
+        page.get_by_label("Transfer quantity",exact=True).fill("1")
+        page.get_by_role("button",name="Add transfer item",exact=True).click()
+        expect(page.get_by_role("cell",name="House coffee",exact=True)).to_be_visible()
+        page.get_by_label("Destination branch",exact=True).select_option(label="North")
+        page.get_by_label("Transfer note",exact=True).fill("Balance inventory")
+        page.get_by_role("button",name="Record transfer",exact=True).click()
+        expect(page.get_by_role("status").filter(has_text="Transfer #")).to_be_visible()
+        expect(page.get_by_role("cell",name="Balance inventory",exact=True)).to_be_visible()
+        if path:
+            page.screenshot(path=str(Path(path)/"transfers.png"),full_page=True)
+        page.get_by_role("button",name="Cash register",exact=True).click()
+        page.get_by_label("Description",exact=True).fill("Paper supplies")
+        page.get_by_label("Category",exact=True).fill("Office")
+        page.get_by_label("Amount (USD)",exact=True).fill("2.00")
+        page.get_by_role("button",name="Record expense",exact=True).click()
+        expect(page.get_by_role("status").filter(has_text="Expense recorded")).to_be_visible()
+        expect(page.get_by_text("Cash refunds",exact=True).locator("..")).to_contain_text("$4.50")
+        expect(page.get_by_text("Cash expenses",exact=True).locator("..")).to_contain_text("$2.00")
+        page.get_by_label("Workspace",exact=True).select_option(label="North")
+        page.get_by_role("button",name="Inventory",exact=True).click()
+        expect(page.get_by_role("row").filter(has_text="House coffee").get_by_role("cell",name="1",exact=True)).to_be_visible()
+
 if __name__=="__main__":
     unittest.main()

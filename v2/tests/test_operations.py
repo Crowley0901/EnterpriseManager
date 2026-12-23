@@ -205,7 +205,7 @@ class OperationsTests(unittest.TestCase):
         for ref,method in [("S1","cash"),("S2","card"),("S3","transfer")]:
             self.assertEqual(self.post("sales",self.sale(ref=ref,method=method)).status_code,201)
         for method in ("cash","card"):
-            self.assertEqual(self.post("expenses",{"description":"Supplies","category":"Other","method":method,"amount_cents":100}).status_code,201)
+            self.assertEqual(self.post("expenses",{"reference":"E-"+method,"description":"Supplies","category":"Other","method":method,"amount_cents":100}).status_code,201)
         self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],1350)
         closed=self.post("shift/close",{"counted_cents":1300}).json()
         self.assertEqual(closed["variance_cents"],-50)
@@ -214,9 +214,135 @@ class OperationsTests(unittest.TestCase):
 
     def test_cash_expense_cannot_exceed_cash(self):
         self.shift()
-        r=self.post("expenses",{"description":"Rent","category":"Other","method":"cash","amount_cents":1001})
+        r=self.post("expenses",{"reference":"RENT","description":"Rent","category":"Other","method":"cash","amount_cents":1001})
         self.assertEqual(r.status_code,409)
         self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],1000)
+
+    def test_duplicate_expense_deducted_once(self):
+        self.shift()
+        body={"reference":"E01","description":"Rent","category":"Other","method":"cash","amount_cents":300}
+        first=self.post("expenses",body)
+        self.assertEqual(first.status_code,201,first.text)
+        repeat=self.post("expenses",body)
+        self.assertEqual(repeat.json()["id"],first.json()["id"])
+        self.assertTrue(repeat.json()["replayed"])
+        self.assertEqual(self.post("expenses",{**body,"amount_cents":301}).status_code,409)
+        self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],700)
+        self.post("shift/close",{"counted_cents":700})
+        self.assertTrue(self.post("expenses",body).json()["replayed"])
+
+    def transfer_body(self,qty=2,ref="T1",destination=2):
+        return {"reference":ref,"destination_branch_id":destination,"note":"Stock balancing","lines":[{"product_id":1,"quantity":qty}]}
+
+    def test_atomic_transfer_preserves_total_stock_and_paired_ledger(self):
+        body=self.transfer_body()
+        result=self.post("transfers",body)
+        self.assertEqual(result.status_code,201,result.text)
+        self.assertEqual((self.stock(),self.stock(branch=2)),(3,11))
+        self.assertTrue(self.post("transfers",body).json()["replayed"])
+        self.assertEqual((self.stock(),self.stock(branch=2)),(3,11))
+        self.assertEqual(self.post("transfers",self.transfer_body(qty=1)).status_code,409)
+        a=self.client.get(ROOT+"activity/ledger").json()[0]
+        b=self.client.get("/api/branches/2/activity/ledger").json()[0]
+        self.assertEqual((a["delta"],b["delta"],a["reason"],b["reason"]),(-2,2,"transfer_out","transfer_in"))
+        self.assertEqual(a["reference_id"],b["reference_id"])
+        self.assertEqual(self.client.get("/api/branches/2/activity/transfers").json()[0]["id"],result.json()["id"])
+
+    def test_transfer_failed_multiline_rolls_back(self):
+        body=self.transfer_body()
+        body["lines"].append({"product_id":2,"quantity":3})
+        self.assertEqual(self.post("transfers",body).status_code,409)
+        self.assertEqual((self.stock(),self.stock(branch=2)),(5,9))
+        self.assertEqual(self.client.get(ROOT+"activity/transfers").json(),[])
+        self.assertEqual(self.client.get(ROOT+"activity/ledger").json(),[])
+
+    def test_transfer_permissions_and_destination_checks(self):
+        manager=self.login("manager")
+        self.assertEqual(self.post("transfers",self.transfer_body(),manager).status_code,403)
+        self.assertEqual(self.post("transfers",self.transfer_body(destination=1)).status_code,409)
+        self.assertEqual(self.post("transfers",self.transfer_body(destination=99)).status_code,404)
+        self.assertEqual((self.stock(),self.stock(branch=2)),(5,9))
+
+    def test_concurrent_transfer_and_sale_cannot_oversell(self):
+        self.shift()
+        def execute(kind):
+            with TestClient(self.app,headers=HEADERS,cookies=dict(self.client.cookies)) as client:
+                return self.post("transfers",self.transfer_body(qty=4),client).status_code if kind=="transfer" else self.post("sales",self.sale(qty=4),client).status_code
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            statuses=list(pool.map(execute,["transfer","sale"]))
+        self.assertEqual(sorted(statuses),[201,409])
+        self.assertEqual(self.stock(),1)
+
+    def return_body(self,sale_id,qty=1,ref="RET1",product=1):
+        return {"reference":ref,"sale_id":sale_id,"reason":"Changed mind","lines":[{"product_id":product,"quantity":qty}]}
+
+    def test_partial_returns_use_historical_price_and_reconcile_cash(self):
+        self.shift()
+        sale_id=self.post("sales",self.sale(qty=3)).json()["id"]
+        with self.db.write() as conn:
+            conn.execute("UPDATE products SET price_cents=900 WHERE id=1")
+        first=self.post("returns",self.return_body(sale_id))
+        self.assertEqual(first.status_code,201,first.text)
+        self.assertEqual(first.json()["total_cents"],450)
+        self.assertEqual(self.stock(),3)
+        self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],1900)
+        self.assertEqual(self.client.get(ROOT+f"sales/{sale_id}").json()["lines"][0]["remaining_quantity"],2)
+        self.assertEqual(self.client.get(ROOT+"activity/sales").json()[0]["total_cents"],1350)
+        self.assertTrue(self.post("returns",self.return_body(sale_id)).json()["replayed"])
+        self.assertEqual(self.stock(),3)
+        self.assertEqual(self.post("returns",self.return_body(sale_id,qty=3,ref="RET2")).status_code,409)
+        self.assertEqual(self.post("returns",self.return_body(sale_id,qty=2,ref="RET2")).status_code,201)
+        self.assertEqual(self.stock(),5)
+        self.assertEqual(self.client.get(ROOT+"returnable-sales").json(),[])
+        self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],1000)
+        day=time.strftime("%Y-%m-%d",time.gmtime())
+        report=self.client.get(ROOT+f"report?start={day}&end={day}").json()
+        self.assertEqual((report["sales_cents"],report["return_cents"],report["net_sales_cents"]),(1350,1350,0))
+
+    def test_return_wrong_product_and_branch_rejected(self):
+        self.shift()
+        sale=self.post("sales",self.sale()).json()["id"]
+        self.assertEqual(self.post("returns",self.return_body(sale,product=2)).status_code,409)
+        self.assertEqual(self.client.post("/api/branches/2/returns",json=self.return_body(sale)).status_code,404)
+        cashier=self.login("cashier")
+        self.assertEqual(self.post("returns",self.return_body(sale),cashier).status_code,403)
+        self.assertEqual(self.stock(),4)
+
+    def test_return_cannot_exceed_till_and_card_refund_does_not_touch_cash(self):
+        self.shift()
+        cash_sale=self.post("sales",self.sale()).json()["id"]
+        card_sale=self.post("sales",self.sale(ref="CARD1",method="card")).json()["id"]
+        self.post("expenses",{"reference":"E","description":"Supplies","category":"Other","method":"cash","amount_cents":1450})
+        self.assertEqual(self.post("returns",self.return_body(cash_sale)).status_code,409)
+        result=self.post("returns",self.return_body(card_sale,ref="CARD-RET"))
+        self.assertEqual(result.status_code,201)
+        self.assertEqual(result.json()["method"],"card")
+        self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],0)
+        self.assertEqual(self.stock(),4)
+
+    def test_refund_in_new_shift_does_not_change_closed_shift(self):
+        self.shift()
+        sale=self.post("sales",self.sale()).json()["id"]
+        closed=self.post("shift/close",{"counted_cents":1450}).json()
+        self.assertEqual(self.post("returns",self.return_body(sale)).status_code,409)
+        self.shift()
+        self.assertEqual(self.post("returns",self.return_body(sale)).status_code,201)
+        self.assertEqual(self.client.get(ROOT+"shift").json()["expected_cents"],550)
+        history=self.client.get(ROOT+"activity/shifts").json()
+        original=next(x for x in history if x["id"]==closed["id"])
+        self.assertEqual(original["expected_cents"],1450)
+        self.assertEqual(original["variance_cents"],0)
+
+    def test_concurrent_returns_cannot_refund_more_than_sold(self):
+        self.shift()
+        sale=self.post("sales",self.sale()).json()["id"]
+        def submit(i):
+            with TestClient(self.app,headers=HEADERS,cookies=dict(self.client.cookies)) as client:
+                return self.post("returns",self.return_body(sale,ref=f"R{i}"),client).status_code
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            result=list(pool.map(submit,[1,2]))
+        self.assertEqual(sorted(result),[201,409])
+        self.assertEqual(self.stock(),5)
 
     def test_reports_scope_and_date_filter(self):
         self.shift()

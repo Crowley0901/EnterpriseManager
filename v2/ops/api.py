@@ -21,7 +21,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.1")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.2")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 
@@ -238,23 +238,55 @@ def create_app(db_path=None, secure_cookie=None):
             scope(conn,branch,user)
             return s.record_expense(conn,branch,user,body)
 
+    @app.post("/api/branches/{branch}/transfers",status_code=201)
+    def transfer(branch:int,body:m.Transfer,user=Depends(actor)):
+        # Only administrators have permission to write to both branches.
+        allow(user,"admin")
+        with db.write() as conn:
+            scope(conn,branch,user)
+            scope(conn,body.destination_branch_id,user)
+            return s.move_stock(conn,branch,user,body)
+
+    @app.get("/api/branches/{branch}/returnable-sales")
+    def returnable(branch:int,user=Depends(actor)):
+        allow(user,"admin","manager")
+        with db.read() as conn:
+            scope(conn,branch,user)
+            return s.returnable_sales(conn,branch)
+
+    @app.get("/api/branches/{branch}/sales/{sale_id}")
+    def sale_detail(branch:int,sale_id:int,user=Depends(actor)):
+        allow(user,"admin","manager","viewer")
+        with db.read() as conn:
+            scope(conn,branch,user)
+            return s.sale_details(conn,branch,sale_id)
+
+    @app.post("/api/branches/{branch}/returns",status_code=201)
+    def sale_return(branch:int,body:m.SaleReturn,user=Depends(actor)):
+        allow(user,"admin","manager")
+        with db.write() as conn:
+            scope(conn,branch,user)
+            return s.record_return(conn,branch,user,body)
+
     @app.get("/api/branches/{branch}/activity/{kind}")
     def activity(branch:int,kind:str,user=Depends(actor)):
         queries = {
           "sales": "SELECT id,reference,method,total_cents,created_at FROM sales WHERE branch_id=? ORDER BY id DESC LIMIT 100",
           "receipts": "SELECT r.id,r.reference,s.name AS supplier,r.total_cents,r.created_at FROM receipts r JOIN suppliers s ON s.id=r.supplier_id WHERE r.branch_id=? ORDER BY r.id DESC LIMIT 100",
-          "expenses": "SELECT id,description,category,method,amount_cents,created_at FROM expenses WHERE branch_id=? ORDER BY id DESC LIMIT 100",
+          "expenses": "SELECT id,reference,description,category,method,amount_cents,created_at FROM expenses WHERE branch_id=? ORDER BY id DESC LIMIT 100",
+          "returns": "SELECT id,reference,sale_id,method,total_cents,reason,created_at FROM sale_returns WHERE branch_id=? ORDER BY id DESC LIMIT 100",
+          "transfers": "SELECT t.id,t.reference,b.name AS source,d.name AS destination,t.note,t.created_at FROM stock_transfers t JOIN branches b ON b.id=t.branch_id JOIN branches d ON d.id=t.destination_branch_id WHERE (t.branch_id=? OR t.destination_branch_id=?) ORDER BY t.id DESC LIMIT 100",
           "ledger": "SELECT l.id,p.sku,p.name,l.delta,l.reason,l.reference_id,l.created_at FROM ledger l JOIN products p ON p.id=l.product_id WHERE l.branch_id=? ORDER BY l.id DESC LIMIT 100",
           "shifts": "SELECT id,opened_at,closed_at,opening_cents,expected_cents,counted_cents,variance_cents FROM shifts WHERE branch_id=? ORDER BY id DESC LIMIT 100",
           "audit": "SELECT a.id,u.username,a.action,a.detail,a.created_at FROM audit a JOIN users u ON u.id=a.user_id WHERE a.branch_id=? ORDER BY a.id DESC LIMIT 100",
         }
         if kind not in queries:
             raise s.NotFound("Unknown activity type.")
-        if kind in {"receipts","expenses","audit","shifts"}:
+        if kind in {"receipts","expenses","audit","shifts","returns","transfers"}:
             allow(user,"admin","manager","viewer")
         with db.read() as conn:
             scope(conn,branch,user)
-            return rows(conn,queries[kind],(branch,))
+            return rows(conn,queries[kind],(branch,branch) if kind=="transfers" else (branch,))
 
     @app.get("/api/branches/{branch}/report")
     def report(branch:int,start:date,end:date,user=Depends(actor)):

@@ -84,7 +84,33 @@ class CloseShift(Input):
     counted_cents: NonnegativeMoney
 
 class Expense(Input):
+    reference: Ref
     description: Text
     category: Text
     method: Method
     amount_cents: Money
+
+
+class Transfer(Input):
+    reference: Ref
+    destination_branch_id: Id
+    note: Text
+    lines: Annotated[list[SaleLine],Field(min_length=1,max_length=100)]
+
+    @model_validator(mode="after")
+    def unique_products(self):
+        if len({line.product_id for line in self.lines}) != len(self.lines):
+            raise ValueError("Combine duplicate product lines.")
+        return self
+
+class SaleReturn(Input):
+    reference: Ref
+    sale_id: Id
+    reason: Text
+    lines: Annotated[list[SaleLine],Field(min_length=1,max_length=100)]
+
+    @model_validator(mode="after")
+    def unique_products(self):
+        if len({line.product_id for line in self.lines}) != len(self.lines):
+            raise ValueError("Combine duplicate product lines.")
+        return self

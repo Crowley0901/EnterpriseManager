@@ -1,16 +1,20 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.2 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. Built with AI assistance as a portfolio project using fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
 ## What is implemented
 
+- **Transfers:** atomic, multi-line transfers between branches, paired stock movements and audit history. Only admins can write to both branches.
+- **Returns:** partial returns against the immutable original sale. The server enforces the remaining quantity, historical unit price and original tender. Cash refunds reduce the current open shift; closed shifts remain unchanged. Only resellable units are supported. No real payment or refund is executed.
+- **Expense retries:** a branch-scoped reference prevents a second expense from the same request; a changed payload conflicts.
+
 - **Point of sale:** server-controlled prices, multi-product sales, payment-method recording, idempotent sale references and transaction-safe inventory deductions.
 - **Inventory and purchasing:** separate stock balances per branch, shared catalog and supplier directory, multi-line purchase receipts, low-stock alerts and movement history.
-- **Cash register:** one open shift per branch, opening float, cash sales, cash expenses, expected cash, counted cash and signed variance; card and bank transfer do not change till cash.
+- **Cash register:** one open shift per branch, opening float, cash sales, cash expenses, expected cash, counted cash and signed variance; cash refunds subtract from expected cash, card and bank transfer do not change till cash.
 - **Administration:** administrator, manager, cashier and viewer roles; branch-scoped access; account provisioning and deactivation; revocable, expiring, database-backed sessions. Passwords hashed using PBKDF2-SHA256 (600,000 iterations).
-- **Reporting:** date-filtered sales and payment breakdowns, expenses and purchase value; audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
+- **Reporting:** date-filtered gross sales, returns, net sales and payment breakdowns, expenses and purchase value; audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
 - **Frontend:** responsive same-origin browser workspace with no external assets, library downloads or API keys.
 
 ## Screenshots
@@ -37,7 +41,7 @@ python -m uvicorn ops.api:create_app --factory --reload
 
 The bootstrap prompts for an administrator password (minimum 12 characters; no default password). Open http://127.0.0.1:8000 and sign in as `admin` with the password you chose. The `--demo` flag seeds two fictional branches, a supplier, five products and initial transactions in the Central branch. Without the flag, bootstrap creates an empty Central branch and admin. It refuses to run on an already-initialized user database.
 
-Workflow: **Overview → Point of sale → Cash register → Purchases → Inventory → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
+Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Inventory → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
 
 Environment:
 - `EM_DB`: database path, default `data/operations.db`, relative to the v2 working directory.
@@ -76,7 +80,7 @@ flowchart LR
 | `ops/api.py` | Routing, input validation, session/role and branch checks, HTTP errors |
 | `ops/security.py` | Password hashing and opaque session token storage |
 | `ops/service.py` | Sales, receipts, shifts, expense, inventory and reporting logic |
-| `ops/db.py` / `schema.sql` | Connections, transactions, constraints, schema version |
+| `ops/db.py` / `schema.sql` | Connections, transactions, constraints, schema version and transactional migrations |
 | `ops/seed.py` | Explicit local setup and fictional data |
 | `static/` | Responsive HTML/CSS/JS client |
 | `tests/` | API integration and invariant tests |
@@ -87,8 +91,9 @@ flowchart LR
 - Integer cents are stored in the database; the demo currency is USD. Quantities are whole units. The server computes the sale total from catalog prices; the client never supplies authoritative prices.
 - A write begins with `BEGIN IMMEDIATE`. A conditional stock deduction, sale rows, ledger and audit event commit together. Any error rolls all of them back. A duplicate reference with identical normalized input replays the original result; a changed payload yields HTTP 409.
 - Cookie credentials are HttpOnly, SameSite=Strict, opaque and hashed in storage. Mutations require the custom `X-EM-Request: 1` header; no cross-origin access is enabled. The login throttle is a local IP-window safeguard, not a hardened distributed rate limiter.
-- Reports use UTC calendar dates and present totals rather than net profit. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
+- Reports use UTC calendar dates and present gross sales, refunds recognized on their own dates, and net sales rather than net profit. A late refund can make net sales negative for its return period. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
 - The shared catalog is global, but inventory, sales, receipts, expenses, shifts and branch audit records are filtered by branch. Global administrative audit is separate.
+- Schema v2 automatically migrates the original v1 database under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
 - SQLite is the verified persistence engine for the alpha; SQL is deliberately separated from the API. PostgreSQL migrations and concurrency testing are planned, not claimed as complete.
 - No real payment processor, tax engine, payroll, customer data or business-specific credentials.
 
@@ -98,7 +103,9 @@ flowchart LR
 |---|---|---|---|---|
 | Read inventory, sales, ledger, shift | Yes | Yes | Yes | Yes |
 | Record sales / open shift | Yes | Yes | Yes | No |
-| Receive stock, expense, close shift | Yes | Yes | No | No |
+| Receive stock, expense, close shift, record return | Yes | Yes | No | No |
+| Transfer stock between branches | Yes | No | No | No |
+| Read transfers and returns history | Yes | Yes | No | Yes |
 | Reports and branch audit | Yes | Yes | No | Yes |
 | Create supplier | Yes | Yes | No | No |
 | Create products/branches/accounts | Yes | No | No | No |
@@ -114,6 +121,9 @@ GET  /api/branches
 GET  /api/branches/{branch}/inventory
 POST /api/branches/{branch}/shift/open   {"opening_cents": 10000}
 POST /api/branches/{branch}/sales        {"reference":"sale-001","method":"cash","lines":[{"product_id":1,"quantity":2}]}
+POST /api/branches/{branch}/transfers    {"reference":"T-001","destination_branch_id":2,"note":"Balance stock","lines":[{"product_id":1,"quantity":1}]}
+POST /api/branches/{branch}/returns      {"reference":"R-001","sale_id":1,"reason":"Resellable return","lines":[{"product_id":1,"quantity":1}]}
+POST /api/branches/{branch}/expenses     {"reference":"E-001","description":"Supplies","category":"Office","method":"cash","amount_cents":100}
 POST /api/branches/{branch}/shift/close  {"counted_cents": 10900}
 ```
 
@@ -130,14 +140,14 @@ python -m unittest discover -s e2e -v
 
 The test suite uses a temporary SQLite database. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
-Verification at this milestone: 27 automated API/integration tests passed locally, including concurrent oversell prevention, rollback, idempotency, price validation, account revocation, branch isolation, cash reconciliation, auditing, and persistence after restart. Local Chromium was unavailable; the [GitHub Actions run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed all 27 API tests and both desktop/mobile browser workflows after fixing initial layout and locator issues. Docker remains unverified.
+Verification: alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. CI verification is pending. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
 
 ## Roadmap & boundaries
 
 This is an alpha, not production-ready. The next increments are:
-1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases.
+1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases. Do not reuse idempotency references with a modified payload; browser keys are retained during a form retry, not across page reloads.
 2. PostgreSQL with migrations, service-level integration tests and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
-3. Idempotent expense submission, reversals/returns with compensating entries, stock transfers and location-aware user administration.
+3. Extend the return workflow for damaged goods, non-restocking returns, formal reversal review, and location-aware user administration. Add paging/search to the returnable sales list.
 4. Stronger session lifecycle, account recovery, distributed login throttling, backups, structured logs, paginated history and export.
 5. Preserve a safe free public demo with fictional, isolated data; do not deploy this authenticated alpha with real customer records.
 

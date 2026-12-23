@@ -23,7 +23,9 @@ Captured by the passing [GitHub Actions browser run](https://github.com/Crowley0
 
 ![Desktop operations overview](docs/screenshots/overview.png)
 
-[Mobile inventory view](docs/screenshots/mobile.png)
+[Mobile inventory view](docs/screenshots/mobile.png) · [Returns workflow (alpha.2)](docs/screenshots/returns.png) · [Transfers workflow (alpha.2)](docs/screenshots/transfers.png)
+
+Alpha.2 workflow screenshots were captured by the successful Actions browser run and use fictional data.
 
 ## Run locally
 
@@ -140,7 +142,7 @@ python -m unittest discover -s e2e -v
 
 The test suite uses a temporary SQLite database. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
-Verification: alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. CI verification is pending. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
+Verification: alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. [GitHub Actions alpha.2](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51394764070) passed all 39 API/integration tests and 3 browser workflows. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
 
 ## Roadmap & boundaries
 

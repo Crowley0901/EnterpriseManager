@@ -13,6 +13,14 @@ A branch-aware operations workspace for small businesses, inspired by Anthony So
 - **Reporting:** date-filtered sales and payment breakdowns, expenses and purchase value; audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
 - **Frontend:** responsive same-origin browser workspace with no external assets, library downloads or API keys.
 
+## Screenshots
+
+Captured by the passing [GitHub Actions browser run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) using fictional sample records.
+
+![Desktop operations overview](docs/screenshots/overview.png)
+
+[Mobile inventory view](docs/screenshots/mobile.png)
+
 ## Run locally
 
 Requires Python 3.12. Use a terminal in the repository:
@@ -122,12 +130,12 @@ python -m unittest discover -s e2e -v
 
 The test suite uses a temporary SQLite database. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
-Verification at this milestone: 27 automated API/integration tests passed locally, including concurrent oversell prevention, rollback, idempotency, price validation, account revocation, branch isolation, cash reconciliation, auditing, and persistence after restart. The browser tests were authored, but local Chromium's executable was missing, so they did not run locally. The CI workflow, where installed, runs both suites.
+Verification at this milestone: 27 automated API/integration tests passed locally, including concurrent oversell prevention, rollback, idempotency, price validation, account revocation, branch isolation, cash reconciliation, auditing, and persistence after restart. Local Chromium was unavailable; the [GitHub Actions run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed all 27 API tests and both desktop/mobile browser workflows after fixing initial layout and locator issues. Docker remains unverified.
 
 ## Roadmap & boundaries
 
 This is an alpha, not production-ready. The next increments are:
-1. Run and review the browser CI results; improve any UI defects.
+1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases.
 2. PostgreSQL with migrations, service-level integration tests and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
 3. Idempotent expense submission, reversals/returns with compensating entries, stock transfers and location-aware user administration.
 4. Stronger session lifecycle, account recovery, distributed login throttling, backups, structured logs, paginated history and export.

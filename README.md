@@ -1,5 +1,5 @@
 # Enterprise Manager
-A full-stack portfolio demo for inventory, sales and stock operations. The original business concept draws on hands-on restaurant operations experience; the implementation was built with AI assistance for study and demonstration.
+A full-stack portfolio demo for inventory, sales and stock operations. The original business concept draws on hands-on restaurant operations experience; the implementation is a portfolio demonstration.
 
 **[Launch the live Enterprise Manager demo](https://enterprisemanager.onrender.com)** · Fictional data; the free service may take a moment to wake up.
 

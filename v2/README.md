@@ -2,7 +2,7 @@
 
 **Status:** alpha.2 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
-A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. Built with AI assistance as a portfolio project using fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
+A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
 ## What is implemented
 

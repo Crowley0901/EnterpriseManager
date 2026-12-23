@@ -1,4 +1,6 @@
 # Enterprise Manager
+
+> **Development branch:** [Enterprise Manager 2.0 — Operations Platform](v2/README.md) adds an authenticated, branch-aware POS and cash reconciliation workspace. The v1 live demo and its existing instructions remain unchanged.
 A full-stack portfolio demo for inventory, sales and stock operations. The original business concept draws on hands-on restaurant operations experience; the implementation was built with AI assistance for study and demonstration.
 
 **[Launch the live Enterprise Manager demo](https://enterprisemanager.onrender.com)** · Fictional data; the free service may take a moment to wake up.

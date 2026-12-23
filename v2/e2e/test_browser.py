@@ -71,7 +71,7 @@ class BrowserTests(unittest.TestCase):
             Path(path).mkdir(parents=True,exist_ok=True)
             page.screenshot(path=str(Path(path)/"overview.png"),full_page=True)
         page.get_by_role("button",name="Point of sale").click()
-        page.get_by_label("Product",exact=True).select_option(label="House coffee · COF-01 (34 in stock)")
+        page.locator("select[name=product]").select_option(value="1")
         page.get_by_label("Quantity").fill("2")
         page.get_by_role("button",name="Add item").click()
         expect(page.get_by_role("cell",name="House coffee")).to_be_visible()
@@ -88,7 +88,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_mobile_inventory_and_branch_selection(self):
         page=self.signed_in({"width":390,"height":844})
-        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"),page.evaluate("Array.from(document.querySelectorAll('body *')).filter(x=>x.getBoundingClientRect().right>innerWidth+1 && getComputedStyle(x).position!=='fixed').slice(0,12).map(x=>[x.tagName,x.className,x.getBoundingClientRect().right])"))
         page.get_by_role("button",name="Inventory",exact=True).click()
         expect(page.get_by_role("cell",name="House coffee")).to_be_visible()
         page.get_by_label("Search products").fill("COF")
@@ -97,7 +97,7 @@ class BrowserTests(unittest.TestCase):
         page.get_by_label("Workspace").select_option(label="North")
         expect(page.get_by_role("cell",name="House coffee")).to_be_visible()
         expect(page.get_by_text("No open shift",exact=True)).to_be_visible()
-        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"),page.evaluate("Array.from(document.querySelectorAll('body *')).filter(x=>x.getBoundingClientRect().right>innerWidth+1 && getComputedStyle(x).position!=='fixed').slice(0,12).map(x=>[x.tagName,x.className,x.getBoundingClientRect().right])"))
         path=os.environ.get("EM_SCREENSHOTS")
         if path:
             page.screenshot(path=str(Path(path)/"mobile.png"),full_page=True)

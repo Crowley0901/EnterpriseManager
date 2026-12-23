@@ -25,7 +25,7 @@ function table(headers,rows){return rows.length?'<div class="table-wrap"><table>
 const num=v=>esc(v);
 const metric=(label,value,sub="")=>'<div class="panel metric"><small>'+esc(label)+'</small><div class="value">'+esc(value)+'</div><small>'+esc(sub)+'</small></div>';
 const input=(name,label,type="text",opts="")=>'<label>'+esc(label)+'<input type="'+type+'" name="'+name+'" required '+opts+'></label>';
-const select=(name,label,values)=>'<label>'+esc(label)+'<select name="'+name+'" required>'+values.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join("")+'</select></label>';
+const select=(name,label,values)=>'<label>'+esc(label)+'<select name="'+name+'" aria-label="'+esc(label)+'" required>'+values.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join("")+'</select></label>';
 const methods=[["cash","Cash"],["card","Card"],["transfer","Bank transfer"]];
 const action=(label)=>'<button type="submit" class="primary">'+esc(label)+'</button>';
 function setContent(html){$("#content").innerHTML=html}

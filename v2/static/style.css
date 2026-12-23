@@ -3,3 +3,18 @@
 @media(max-width:1050px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}
 @media(max-width:700px){.workspace{grid-template-columns:1fr}.sidebar{position:static;height:auto;padding:14px;gap:13px}.sidebar .brand br{display:none}.sidebar .brand small{display:inline}.sidebar nav{display:flex;overflow:auto;gap:4px;white-space:nowrap}.sidebar nav button.active{border-left:0;border-bottom:2px solid #75d3b6}.sidebar-footer{display:flex;justify-content:space-between;align-items:center}.branch-select{display:flex;align-items:center;gap:10px}.branch-select select{margin:0}main{padding:20px 14px}.equal,.fields.three{grid-template-columns:1fr}.panel{padding:15px}.metric .value{font-size:23px}.login-shell{grid-template-columns:1fr}.login-art{display:none}header{margin-bottom:20px}h1{font-size:26px}.metrics{gap:10px}}
 progress.track{width:100%;border:0;appearance:none}progress.track::-webkit-progress-bar{background:#eaf0ee;border-radius:4px}progress.track::-webkit-progress-value{background:#479683;border-radius:4px}progress.track::-moz-progress-bar{background:#479683;border-radius:4px}
+
+/* Grid tracks and flex navigation must be permitted to shrink below intrinsic text width. */
+.workspace,.sidebar,.sidebar nav,.branch-select,.toolbar,.toolbar form,.grid,.stack{min-width:0}
+.sidebar nav{max-width:100%}
+@media(max-width:700px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  .sidebar{width:100%;min-width:0}
+  .sidebar nav{width:100%;min-width:0}
+  .sidebar nav button{flex:0 0 auto}
+  .branch-select select{flex:1;min-width:0}
+  .toolbar form{max-width:100%}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .metric .value{overflow-wrap:anywhere;white-space:normal}
+  .chart-row{grid-template-columns:minmax(66px,auto) minmax(0,1fr) minmax(55px,auto);gap:7px}
+}

@@ -64,6 +64,18 @@ class BrowserTests(unittest.TestCase):
         expect(page.get_by_text("Daily sales",exact=True)).to_be_visible()
         return page
 
+    def test_csv_report_download(self):
+        import csv
+        page=self.signed_in({"width":1440,"height":900})
+        expect(page.get_by_role("heading",name="Daily net sales")).to_be_visible()
+        with page.expect_download() as download_info:
+            page.get_by_role("link",name="Download CSV").click()
+        downloaded=download_info.value
+        self.assertTrue(downloaded.suggested_filename.endswith(".csv"))
+        with open(downloaded.path(),newline="",encoding="utf-8") as handle:
+            data=list(csv.DictReader(handle))
+        self.assertTrue(any(item["record_type"]=="period" and item["metric"]=="net_sales" for item in data))
+
     def test_desktop_sale_and_reconciliation(self):
         page=self.signed_in({"width":1440,"height":900})
         path=os.environ.get("EM_SCREENSHOTS")

@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import models as m, service as s, security as sec
 from .db import Database, one, rows
+from .reporting import report_csv
 
 STATIC = Path(__file__).resolve().parents[1] / "static"
 COOKIE = "em_session"
@@ -21,7 +22,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.2")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.3")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 
@@ -288,14 +289,25 @@ def create_app(db_path=None, secure_cookie=None):
             scope(conn,branch,user)
             return rows(conn,queries[kind],(branch,branch) if kind=="transfers" else (branch,))
 
-    @app.get("/api/branches/{branch}/report")
-    def report(branch:int,start:date,end:date,user=Depends(actor)):
+    def report_data(branch,start,end,user):
         allow(user,"admin","manager","viewer")
         if start>end or (end-start).days>366:
             raise HTTPException(422,"Select a valid date range of at most 367 days.")
         with db.read() as conn:
             scope(conn,branch,user)
             return s.report(conn,branch,start.isoformat(),end.isoformat())
+
+    @app.get("/api/branches/{branch}/report")
+    def report(branch:int,start:date,end:date,user=Depends(actor)):
+        return report_data(branch,start,end,user)
+
+    @app.get("/api/branches/{branch}/report.csv")
+    def download_report(branch:int,start:date,end:date,user=Depends(actor)):
+        data=report_data(branch,start,end,user)
+        content=report_csv(data,branch,start.isoformat(),end.isoformat())
+        name=f"branch-{branch}-operations-{start.isoformat()}_{end.isoformat()}.csv"
+        return Response(content=content,media_type="text/csv",
+                        headers={"Content-Disposition":f'attachment; filename="{name}"'})
 
     @app.get("/")
     def home():

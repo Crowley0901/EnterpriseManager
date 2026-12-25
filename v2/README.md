@@ -1,6 +1,6 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.2 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.3 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
@@ -14,7 +14,7 @@ A branch-aware operations workspace for small businesses, inspired by Anthony So
 - **Inventory and purchasing:** separate stock balances per branch, shared catalog and supplier directory, multi-line purchase receipts, low-stock alerts and movement history.
 - **Cash register:** one open shift per branch, opening float, cash sales, cash expenses, expected cash, counted cash and signed variance; cash refunds subtract from expected cash, card and bank transfer do not change till cash.
 - **Administration:** administrator, manager, cashier and viewer roles; branch-scoped access; account provisioning and deactivation; revocable, expiring, database-backed sessions. Passwords hashed using PBKDF2-SHA256 (600,000 iterations).
-- **Reporting:** date-filtered gross sales, returns, net sales and payment breakdowns, expenses and purchase value; audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
+- **Reporting:** date-filtered gross sales, returns, net sales and payment breakdowns, expenses and purchase value; daily net sales includes return-only days, and branch-scoped CSV export supports spreadsheet analysis. Audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
 - **Frontend:** responsive same-origin browser workspace with no external assets, library downloads or API keys.
 
 ## Screenshots
@@ -82,6 +82,7 @@ flowchart LR
 | `ops/api.py` | Routing, input validation, session/role and branch checks, HTTP errors |
 | `ops/security.py` | Password hashing and opaque session token storage |
 | `ops/service.py` | Sales, receipts, shifts, expense, inventory and reporting logic |
+| `ops/reporting.py` | Stable operational CSV export with integer-cent values |
 | `ops/db.py` / `schema.sql` | Connections, transactions, constraints, schema version and transactional migrations |
 | `ops/seed.py` | Explicit local setup and fictional data |
 | `static/` | Responsive HTML/CSS/JS client |
@@ -113,12 +114,22 @@ flowchart LR
 | Create products/branches/accounts | Yes | No | No | No |
 | Activate/deactivate accounts; global audit | Yes | No | No | No |
 
+## Operational report export (alpha.3)
+
+On **Overview**, select a UTC date range and apply it. The daily net-sales table includes dates with refunds but no sales. Download CSV exports the selected branch and applied date range in a single consistent database read.
+
+- Rows distinguish period totals, payment methods and daily activity. Amounts use integer USD cents; counts use separate columns. Returns are reported on their own dates, so net sales can be negative.
+- Export contains only server-controlled metric labels, payment-method enums, IDs, dates and numbers. It excludes free-text product names, notes, suppliers, usernames and other arbitrary spreadsheet formula content.
+- Admins, managers and viewers may export only branches they are authorized to read. Cashiers and signed-out users cannot export. The same date-range validation applies to JSON and CSV (at most 367 inclusive days).
+- This is an operational summary, not a complete accounting ledger, tax report or inventory valuation. Stock on hand and current cash shifts appear in the dashboard but are intentionally omitted from the period CSV.
+
 ## API examples
 
 OpenAPI at `/docs`; mutation requests require the header and session cookie. The browser handles this automatically. In a terminal, sign in interactively through the app or use an HTTP client with cookie support. Do not paste credentials into shared logs.
 
 ```text
 POST /api/auth/login
+GET  /api/branches/{branch}/report.csv?start=2026-12-01&end=2026-12-31
 GET  /api/branches
 GET  /api/branches/{branch}/inventory
 POST /api/branches/{branch}/shift/open   {"opening_cents": 10000}
@@ -142,7 +153,7 @@ python -m unittest discover -s e2e -v
 
 The test suite uses a temporary SQLite database. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
-Verification: alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. [GitHub Actions alpha.2](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51394764070) passed all 39 API/integration tests and 3 browser workflows. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
+Verification: alpha.3 passed 44 local API/integration and migration tests (including five new report tests for refund-only days, CSV consistency, authorization, date validation and excluded free-text fields). A fourth browser workflow checks the actual CSV download; hosted verification is pending. Alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. [GitHub Actions alpha.2](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51394764070) passed all 39 API/integration tests and 3 browser workflows. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
 
 ## Roadmap & boundaries
 

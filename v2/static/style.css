@@ -18,3 +18,5 @@ progress.track{width:100%;border:0;appearance:none}progress.track::-webkit-progr
   .metric .value{overflow-wrap:anywhere;white-space:normal}
   .chart-row{grid-template-columns:minmax(66px,auto) minmax(0,1fr) minmax(55px,auto);gap:7px}
 }
+
+.report-download{display:inline-flex;align-items:center;padding:9px 13px;border:1px solid #a8c9bf;border-radius:7px;color:#246b59;font-weight:650;text-decoration:none;background:#f2faf6;white-space:nowrap}.report-download:hover{background:#e2f3ec}.report-download:focus-visible{outline:3px solid #77b8a7;outline-offset:2px}

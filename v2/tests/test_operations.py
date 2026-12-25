@@ -1,3 +1,5 @@
+import csv
+import io
 import concurrent.futures
 import os
 import sqlite3
@@ -353,6 +355,73 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(r["transactions"],1)
         self.assertEqual(self.client.get(ROOT+"report?start=2000-01-01&end=2000-01-01").json()["sales_cents"],0)
         self.assertEqual(self.client.get("/api/branches/2/report?start="+day+"&end="+day).json()["sales_cents"],0)
+
+    def test_csv_period_totals_match_json_report(self):
+        self.shift()
+        sale_id=self.post("sales",self.sale(qty=2)).json()["id"]
+        self.assertEqual(self.post("returns",self.return_body(sale_id)).status_code,201)
+        day=time.strftime("%Y-%m-%d",time.gmtime())
+        query=f"?start={day}&end={day}"
+        report=self.client.get(ROOT+"report"+query).json()
+        response=self.client.get(ROOT+"report.csv"+query)
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(response.headers["content-type"].startswith("text/csv"))
+        self.assertIn("attachment",response.headers["content-disposition"])
+        self.assertEqual(response.headers["cache-control"],"no-store")
+        entries=list(csv.DictReader(io.StringIO(response.text)))
+        period={x["metric"]:x for x in entries if x["record_type"]=="period"}
+        self.assertEqual(int(period["gross_sales"]["amount_cents"]),report["sales_cents"])
+        self.assertEqual(int(period["returns"]["amount_cents"]),report["return_cents"])
+        self.assertEqual(int(period["net_sales"]["amount_cents"]),report["net_sales_cents"])
+        self.assertEqual(int(period["return_transactions"]["count"]),1)
+
+    def test_report_return_only_day_and_negative_net(self):
+        self.shift()
+        sale_id=self.post("sales",self.sale(qty=2)).json()["id"]
+        self.assertEqual(self.post("returns",self.return_body(sale_id)).status_code,201)
+        day=time.strftime("%Y-%m-%d",time.gmtime())
+        with self.db.write() as conn:
+            conn.execute("UPDATE sales SET created_at='2000-01-01T12:00:00+00:00' WHERE id=?",(sale_id,))
+        query=f"?start={day}&end={day}"
+        data=self.client.get(ROOT+"report"+query).json()
+        self.assertEqual(data["daily_sales"],[])
+        self.assertEqual(data["daily_activity"],[{"day":day,"sales_cents":0,"return_cents":450,"net_sales_cents":-450,"sale_transactions":0,"return_transactions":1}])
+        response=self.client.get(ROOT+"report.csv"+query)
+        rows=list(csv.DictReader(io.StringIO(response.text)))
+        self.assertTrue(any(x["record_type"]=="day" and x["metric"]=="net_sales" and x["amount_cents"]=="-450" for x in rows))
+
+    def test_report_csv_permissions_and_branch_isolation(self):
+        self.shift()
+        self.post("sales",self.sale(qty=2))
+        day=time.strftime("%Y-%m-%d",time.gmtime())
+        query=f"?start={day}&end={day}"
+        self.assertEqual(TestClient(self.app).get(ROOT+"report.csv"+query).status_code,401)
+        self.assertEqual(self.login("cashier").get(ROOT+"report.csv"+query).status_code,403)
+        self.assertEqual(self.login("manager").get("/api/branches/2/report.csv"+query).status_code,403)
+        viewer=self.login("viewer")
+        self.assertEqual(viewer.get(ROOT+"report.csv"+query).status_code,403)
+        result=viewer.get("/api/branches/2/report.csv"+query)
+        self.assertEqual(result.status_code,200)
+        entries=list(csv.DictReader(io.StringIO(result.text)))
+        self.assertEqual({x["branch_id"] for x in entries},{"2"})
+        self.assertEqual(next(x for x in entries if x["metric"]=="gross_sales")["amount_cents"],"0")
+
+    def test_report_csv_range_validation(self):
+        for query in ("?start=2026-12-31&end=2026-12-01","?start=2020-01-01&end=2026-01-01","?start=invalid&end=2026-01-01"):
+            self.assertEqual(self.client.get(ROOT+"report.csv"+query).status_code,422)
+
+    def test_report_csv_omits_untrusted_text(self):
+        self.shift()
+        with self.db.write() as conn:
+            conn.execute("UPDATE products SET name='=1+1' WHERE id=1")
+        self.post("sales",self.sale(qty=1))
+        self.post("expenses",{"reference":"EXP1","description":"=2+2","category":"Supplies","method":"cash","amount_cents":25})
+        day=time.strftime("%Y-%m-%d",time.gmtime())
+        response=self.client.get(ROOT+f"report.csv?start={day}&end={day}")
+        self.assertEqual(response.status_code,200)
+        self.assertNotIn("=1+1",response.text)
+        self.assertNotIn("=2+2",response.text)
+        self.assertNotIn("Supplies",response.text)
 
     def test_audit_has_actor_and_branch(self):
         self.shift()

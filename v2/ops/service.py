@@ -233,10 +233,20 @@ def report(conn,branch,start,end):
     receipts = conn.execute("SELECT COALESCE(SUM(total_cents),0) FROM receipts WHERE branch_id=? AND substr(created_at,1,10) BETWEEN ? AND ?",params).fetchone()[0]
     daily = rows(conn,"""SELECT substr(created_at,1,10) AS day,SUM(total_cents) AS sales_cents,COUNT(*) AS transactions
         FROM sales WHERE branch_id=? AND substr(created_at,1,10) BETWEEN ? AND ? GROUP BY day ORDER BY day""",params)
+    daily_activity = rows(conn,"""SELECT day,SUM(sales_cents) AS sales_cents,SUM(return_cents) AS return_cents,
+        SUM(sales_cents)-SUM(return_cents) AS net_sales_cents,SUM(sale_transactions) AS sale_transactions,
+        SUM(return_transactions) AS return_transactions FROM (
+           SELECT substr(created_at,1,10) AS day,total_cents AS sales_cents,0 AS return_cents,
+                1 AS sale_transactions,0 AS return_transactions FROM sales
+                WHERE branch_id=? AND substr(created_at,1,10) BETWEEN ? AND ?
+           UNION ALL
+           SELECT substr(created_at,1,10),0,total_cents,0,1 FROM sale_returns
+                WHERE branch_id=? AND substr(created_at,1,10) BETWEEN ? AND ?
+        ) GROUP BY day ORDER BY day""",params+params)
     items = inventory(conn,branch)
     total = sum(row["total_cents"] for row in by_method)
     return {"sales_cents":total,"return_cents":refund_total,"net_sales_cents":total-refund_total,
             "returns_by_method":refunds,"transactions":sum(row["transactions"] for row in by_method),
             "expense_cents":expenses,"receipts_cents":receipts,"stock_units":sum(item["quantity"] for item in items),
             "low_stock":[item for item in items if item["quantity"]<=item["reorder_level"]],
-            "sales_by_method":by_method,"daily_sales":daily,"open_shift":shift_summary(conn,branch)}
+            "sales_by_method":by_method,"daily_sales":daily,"daily_activity":daily_activity,"open_shift":shift_summary(conn,branch)}

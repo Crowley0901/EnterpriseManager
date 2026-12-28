@@ -26,8 +26,8 @@ def require_shift(conn, branch):
 def start_shift(conn, branch, user, body):
     if open_shift(conn, branch):
         raise Conflict("A shift is already open for this branch.")
-    ident = conn.execute("INSERT INTO shifts(branch_id,opened_by,opened_at,opening_cents) VALUES(?,?,?,?)",
-                         (branch,user["id"],now(),body.opening_cents)).lastrowid
+    ident = conn.execute("INSERT INTO shifts(branch_id,opened_by,opened_at,opening_cents) VALUES(?,?,?,?) RETURNING id",
+                         (branch,user["id"],now(),body.opening_cents)).fetchone()["id"]
     audit(conn,user,"shift.opened",{"shift_id":ident,"opening_cents":body.opening_cents},branch)
     return shift_summary(conn,branch)
 
@@ -90,7 +90,7 @@ def record_sale(conn, branch, user, body):
         priced.append((line.product_id,line.quantity,p["price_cents"]))
     total = sum(q * price for _,q,price in priced)
     ident = conn.execute("""INSERT INTO sales(branch_id,shift_id,user_id,reference,request_hash,method,total_cents,created_at)
-                  VALUES(?,?,?,?,?,?,?,?)""",(branch,shift["id"],user["id"],body.reference,fingerprint(body),body.method,total,now())).lastrowid
+                  VALUES(?,?,?,?,?,?,?,?) RETURNING id""",(branch,shift["id"],user["id"],body.reference,fingerprint(body),body.method,total,now())).fetchone()["id"]
     conn.executemany("INSERT INTO sale_lines VALUES(?,?,?,?)",[(ident,*line) for line in priced])
     conn.executemany("""INSERT INTO ledger(branch_id,product_id,user_id,delta,reason,reference_id,created_at)
                   VALUES(?,?,?,?,?,?,?)""",[(branch,p,user["id"],-q,"sale",ident,now()) for p,q,_ in priced])
@@ -105,11 +105,11 @@ def record_receipt(conn, branch, user, body):
         raise NotFound("Supplier does not exist.")
     total = sum(line.quantity*line.cost_cents for line in body.lines)
     ident = conn.execute("""INSERT INTO receipts(branch_id,supplier_id,user_id,reference,request_hash,total_cents,created_at)
-                        VALUES(?,?,?,?,?,?,?)""",(branch,body.supplier_id,user["id"],body.reference,fingerprint(body),total,now())).lastrowid
+                        VALUES(?,?,?,?,?,?,?) RETURNING id""",(branch,body.supplier_id,user["id"],body.reference,fingerprint(body),total,now())).fetchone()["id"]
     for line in body.lines:
         product(conn,line.product_id)
         conn.execute("""INSERT INTO stock(branch_id,product_id,quantity) VALUES(?,?,?)
-            ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity""",
+            ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity=stock.quantity+excluded.quantity""",
             (branch,line.product_id,line.quantity))
         conn.execute("INSERT INTO receipt_lines VALUES(?,?,?,?)",(ident,line.product_id,line.quantity,line.cost_cents))
         conn.execute("""INSERT INTO ledger(branch_id,product_id,user_id,delta,reason,reference_id,created_at)
@@ -130,13 +130,13 @@ def record_expense(conn, branch, user, body):
             raise Conflict("Cash expense exceeds the expected cash in the till.")
         shift_id = shift["id"]
     ident = conn.execute("""INSERT INTO expenses(branch_id,shift_id,user_id,reference,request_hash,description,category,method,amount_cents,created_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?)""",(branch,shift_id,user["id"],body.reference,fingerprint(body),body.description,body.category,body.method,body.amount_cents,now())).lastrowid
+                       VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id""",(branch,shift_id,user["id"],body.reference,fingerprint(body),body.description,body.category,body.method,body.amount_cents,now())).fetchone()["id"]
     audit(conn,user,"expense.recorded",{"expense_id":ident,"amount_cents":body.amount_cents},branch)
     return {"id":ident,"reference":body.reference,"amount_cents":body.amount_cents,"replayed":False}
 
 def add_stock(conn, branch, product_id, quantity):
     conn.execute("""INSERT INTO stock(branch_id,product_id,quantity) VALUES(?,?,?)
-        ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity""",
+        ON CONFLICT(branch_id,product_id) DO UPDATE SET quantity=stock.quantity+excluded.quantity""",
         (branch,product_id,quantity))
 
 def move_stock(conn, branch, user, body):
@@ -157,7 +157,7 @@ def move_stock(conn, branch, user, body):
         if changed != 1:
             raise Conflict(f"Insufficient stock for {p['sku']}. No transfer was recorded.")
     ident = conn.execute("""INSERT INTO stock_transfers(branch_id,destination_branch_id,user_id,reference,request_hash,note,created_at)
-        VALUES(?,?,?,?,?,?,?)""",(branch,dest,user["id"],body.reference,fingerprint(body),body.note,now())).lastrowid
+        VALUES(?,?,?,?,?,?,?) RETURNING id""",(branch,dest,user["id"],body.reference,fingerprint(body),body.note,now())).fetchone()["id"]
     for line in body.lines:
         add_stock(conn,dest,line.product_id,line.quantity)
         conn.execute("INSERT INTO transfer_lines VALUES(?,?,?)",(ident,line.product_id,line.quantity))
@@ -209,7 +209,7 @@ def record_return(conn, branch, user, body):
     if original["method"]=="cash" and total>shift_summary(conn,branch)["expected_cents"]:
         raise Conflict("Insufficient till cash to record the return.")
     ident = conn.execute("""INSERT INTO sale_returns(branch_id,sale_id,shift_id,user_id,reference,request_hash,method,reason,total_cents,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)""",(branch,body.sale_id,shift["id"],user["id"],body.reference,fingerprint(body),original["method"],body.reason,total,now())).lastrowid
+        VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id""",(branch,body.sale_id,shift["id"],user["id"],body.reference,fingerprint(body),original["method"],body.reason,total,now())).fetchone()["id"]
     for product_id,quantity,price in priced:
         add_stock(conn,branch,product_id,quantity)
         conn.execute("INSERT INTO return_lines VALUES(?,?,?,?)",(ident,product_id,quantity,price))
@@ -242,7 +242,7 @@ def report(conn,branch,start,end):
            UNION ALL
            SELECT substr(created_at,1,10),0,total_cents,0,1 FROM sale_returns
                 WHERE branch_id=? AND substr(created_at,1,10) BETWEEN ? AND ?
-        ) GROUP BY day ORDER BY day""",params+params)
+        ) AS activity GROUP BY day ORDER BY day""",params+params)
     items = inventory(conn,branch)
     total = sum(row["total_cents"] for row in by_method)
     return {"sales_cents":total,"return_cents":refund_total,"net_sales_cents":total-refund_total,

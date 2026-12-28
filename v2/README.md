@@ -1,10 +1,12 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.3 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.4 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
 ## What is implemented
+
+- **Dual persistence:** SQLite for simple local use; optional PostgreSQL for a shared database with serialized application writes and consistent report snapshots. PostgreSQL verification is tracked separately below.
 
 - **Transfers:** atomic, multi-line transfers between branches, paired stock movements and audit history. Only admins can write to both branches.
 - **Returns:** partial returns against the immutable original sale. The server enforces the remaining quantity, historical unit price and original tender. Cash refunds reduce the current open shift; closed shifts remain unchanged. Only resellable units are supported. No real payment or refund is executed.
@@ -46,9 +48,26 @@ The bootstrap prompts for an administrator password (minimum 12 characters; no d
 Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Inventory → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
 
 Environment:
-- `EM_DB`: database path, default `data/operations.db`, relative to the v2 working directory.
+- `EM_DB`: database path, default `data/operations.db`, relative to the v2 working directory; or a PostgreSQL connection URI.
 - `EM_SECURE_COOKIE=1`: enable Secure cookies when running behind HTTPS. Required for remote HTTPS deployments.
 - `EM_BOOTSTRAP_PASSWORD`: optional secret supplied during local/non-interactive bootstrap; prefer the interactive prompt and never commit secrets.
+
+### Optional PostgreSQL
+
+Use a dedicated, empty PostgreSQL 16 database/schema with an account that can create tables in that schema. PostgreSQL is free software and is optional; no hosted database or paid service is needed. Use a local server or your own infrastructure.
+
+```bash
+python -m pip install -r requirements-postgres.txt
+# Set EM_DB to the connection URI from your local database configuration.
+# Example only (replace placeholders, do not commit credentials):
+export EM_DB='postgresql://USER:PASSWORD@localhost:5432/enterprise_ops'
+python -m ops.seed --demo
+python -m uvicorn ops.api:create_app --factory
+```
+
+PowerShell: set `$env:EM_DB` instead of using `export`. Use TLS and an appropriate database role for any non-local connection. Keep the URI in an environment secret. The initializer creates the current schema atomically and refuses an unrecognized schema version. It does not import an existing SQLite database: keep a backup and use a separate database until a tested data-import utility is available.
+
+Every application write acquires a PostgreSQL transaction-scoped advisory lock before reading business state. Reports use a read-only repeatable-read snapshot. This deliberately prioritizes correctness over write throughput; a busy deployment needs measured contention, connection pooling, tuned timeouts, and a more granular locking strategy. The lock protects writers using this application boundary, not unrelated SQL clients. The PostgreSQL schema uses 64-bit integer cents and quantity columns. Database sequences may have gaps after rollbacks. Case-insensitive catalog uniqueness follows the database's case rules; non-ASCII comparison may differ from SQLite.
 
 ### Optional Docker
 
@@ -70,7 +89,7 @@ flowchart LR
   HTTP --> Models[Pydantic inputs]
   Auth --> Service[Operations services]
   Models --> Service
-  Service --> DB[SQLite transaction boundary]
+  Service --> DB[SQLite / PostgreSQL transaction boundary]
   DB --> Sales[Sales and receipt lines]
   DB --> Stock[Stock and ledger]
   DB --> Cash[Cash shifts and expenses]
@@ -97,7 +116,7 @@ flowchart LR
 - Reports use UTC calendar dates and present gross sales, refunds recognized on their own dates, and net sales rather than net profit. A late refund can make net sales negative for its return period. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
 - The shared catalog is global, but inventory, sales, receipts, expenses, shifts and branch audit records are filtered by branch. Global administrative audit is separate.
 - Schema v2 automatically migrates the original v1 database under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
-- SQLite is the verified persistence engine for the alpha; SQL is deliberately separated from the API. PostgreSQL migrations and concurrency testing are planned, not claimed as complete.
+- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. Upgrades from older PostgreSQL schemas and SQLite data import are not implemented.
 - No real payment processor, tax engine, payroll, customer data or business-specific credentials.
 
 ## Authorization matrix
@@ -151,15 +170,15 @@ python -m playwright install chromium
 python -m unittest discover -s e2e -v
 ```
 
-The test suite uses a temporary SQLite database. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
+The default test suite uses a temporary SQLite database. Set `EM_TEST_PG_DSN` to a dedicated test PostgreSQL URI (not a real business database) to run the operation tests in disposable, randomly named schemas; the SQLite migration tests still use SQLite. The PostgreSQL CI job starts a PostgreSQL 16 service. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
-Verification: alpha.3 passed 44 local API/integration and migration tests (including five new report tests for refund-only days, CSV consistency, authorization, date validation and excluded free-text fields). A fourth browser workflow checks the actual CSV download; hosted verification is pending. Alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. [GitHub Actions alpha.2](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51394764070) passed all 39 API/integration tests and 3 browser workflows. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
+Verification: alpha.4 PostgreSQL CI is pending; see the workflow for the latest result. Alpha.3 passed 44 local API/integration and migration tests (including five new report tests for refund-only days, CSV consistency, authorization, date validation and excluded free-text fields). A fourth browser workflow checks the actual CSV download; hosted verification is pending. Alpha.2 passed 39 local API/integration and migration tests, including concurrent sales/transfers/returns, original price preservation, expense replay, and migration from the original schema without data loss. A new browser workflow exercises returns, transfer, and expense recording. [GitHub Actions alpha.2](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51394764070) passed all 39 API/integration tests and 3 browser workflows. The previous [alpha.1 run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/51392259688) passed 27 API and two browser tests. Docker remains unverified.
 
 ## Roadmap & boundaries
 
 This is an alpha, not production-ready. The next increments are:
 1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases. Do not reuse idempotency references with a modified payload; browser keys are retained during a form retry, not across page reloads.
-2. PostgreSQL with migrations, service-level integration tests and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
+2. Expand PostgreSQL operational verification, backup/restore, SQLite data import, schema upgrades and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
 3. Extend the return workflow for damaged goods, non-restocking returns, formal reversal review, and location-aware user administration. Add paging/search to the returnable sales list.
 4. Stronger session lifecycle, account recovery, distributed login throttling, backups, structured logs, paginated history and export.
 5. Preserve a safe free public demo with fictional, isolated data; do not deploy this authenticated alpha with real customer records.

@@ -2,10 +2,11 @@ import csv
 import io
 import concurrent.futures
 import os
-import sqlite3
 import tempfile
 import time
 import unittest
+import uuid
+from urllib.parse import urlencode
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -24,19 +25,32 @@ class OperationsTests(unittest.TestCase):
         cls.hashed=hash_password(PASSWORD)
 
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory()
-        self.db=Database(Path(self.temp.name)/"test.db")
+        pg_dsn=os.environ.get("EM_TEST_PG_DSN")
+        if pg_dsn:
+            import psycopg
+            from psycopg import sql
+            schema="em_test_"+uuid.uuid4().hex
+            with psycopg.connect(pg_dsn,autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            def drop_schema():
+                with psycopg.connect(pg_dsn,autocommit=True) as conn:
+                    conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            self.addCleanup(drop_schema)
+            self.db=Database(pg_dsn+("&" if "?" in pg_dsn else "?")+urlencode({"options":f"-csearch_path={schema}"}))
+        else:
+            self.temp=tempfile.TemporaryDirectory()
+            self.addCleanup(self.temp.cleanup)
+            self.db=Database(Path(self.temp.name)/"test.db")
         self.db.init()
         with self.db.write() as conn:
-            conn.execute("INSERT INTO branches(id,name) VALUES(1,'Central'),(2,'North')")
-            for ident,role,branch in [(1,"admin",None),(2,"manager",1),(3,"cashier",1),(4,"viewer",2)]:
-                conn.execute("INSERT INTO users(id,username,password_hash,role,branch_id) VALUES(?,?,?,?,?)",(ident,role,self.hashed,role,branch))
-            conn.execute("INSERT INTO products VALUES(1,'ONE','Coffee',450,3),(2,'TWO','Tea',350,2)")
-            conn.execute("INSERT INTO suppliers VALUES(1,'Atlas','')")
+            conn.execute("INSERT INTO branches(name) VALUES('Central'),('North')")
+            for role,branch in [("admin",None),("manager",1),("cashier",1),("viewer",2)]:
+                conn.execute("INSERT INTO users(username,password_hash,role,branch_id) VALUES(?,?,?,?)",(role,self.hashed,role,branch))
+            conn.execute("INSERT INTO products(sku,name,price_cents,reorder_level) VALUES('ONE','Coffee',450,3),('TWO','Tea',350,2)")
+            conn.execute("INSERT INTO suppliers(name,contact) VALUES('Atlas','')")
             conn.execute("INSERT INTO stock VALUES(1,1,5),(1,2,2),(2,1,9)")
         self.app=create_app(self.db.path)
         self.client=self.login("admin")
-        self.addCleanup(self.temp.cleanup)
 
     def login(self,name):
         client=TestClient(self.app,headers=HEADERS)
@@ -56,6 +70,29 @@ class OperationsTests(unittest.TestCase):
 
     def sale(self,ref="S1",qty=1,method="cash",product=1):
         return {"reference":ref,"method":method,"lines":[{"product_id":product,"quantity":qty}]}
+
+    def test_case_insensitive_account_and_sku_conflicts(self):
+        visitor=TestClient(self.app,headers=HEADERS)
+        self.addCleanup(visitor.close)
+        self.assertEqual(visitor.post("/api/auth/login",json={"username":"ADMIN","password":PASSWORD}).status_code,200)
+        duplicate=self.client.post("/api/users",json={"username":"ADMIN","password":PASSWORD,"role":"admin"})
+        self.assertEqual(duplicate.status_code,409)
+        duplicate=self.client.post("/api/products",json={"sku":"one","name":"Duplicate","price_cents":100,"reorder_level":1})
+        self.assertEqual(duplicate.status_code,409)
+
+    def test_large_integer_cents_survive_both_engines(self):
+        self.shift()
+        with self.db.write() as conn:
+            conn.execute("UPDATE products SET price_cents=100000000 WHERE id=1")
+            conn.execute("UPDATE stock SET quantity=100000 WHERE branch_id=1 AND product_id=1")
+        sale=self.post("sales",self.sale(qty=100000,method="card"))
+        self.assertEqual(sale.status_code,201)
+        self.assertEqual(sale.json()["total_cents"],10_000_000_000_000)
+        today=time.strftime("%Y-%m-%d",time.gmtime())
+        report=self.client.get(ROOT+"report",params={"start":today,"end":today})
+        self.assertEqual(report.status_code,200)
+        self.assertIs(type(report.json()["sales_cents"]),int)
+        self.assertEqual(report.json()["sales_cents"],10_000_000_000_000)
 
     def test_anonymous_denied(self):
         self.assertEqual(TestClient(self.app).get(ROOT+"inventory").status_code,401)

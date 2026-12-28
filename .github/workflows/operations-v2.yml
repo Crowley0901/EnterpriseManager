@@ -51,3 +51,35 @@ jobs:
           name: operations-v2-screenshots
           path: v2/screenshots/
           if-no-files-found: ignore
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: em_test
+          POSTGRES_PASSWORD: em_test_only
+          POSTGRES_DB: em_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U em_test -d em_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: v2
+    env:
+      EM_TEST_PG_DSN: postgresql://em_test:em_test_only@127.0.0.1:5432/em_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            v2/requirements.txt
+            v2/requirements-postgres.txt
+      - run: pip install -r requirements-postgres.txt
+      - run: python -m unittest discover -s tests -v

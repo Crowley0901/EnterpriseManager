@@ -1,7 +1,6 @@
 """HTTP API and access-control boundary."""
 import os
 import secrets
-import sqlite3
 import time
 from datetime import date
 from pathlib import Path
@@ -12,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models as m, service as s, security as sec
-from .db import Database, one, rows
+from .db import Database, IntegrityConflict, one, rows
 from .reporting import report_csv
 
 STATIC = Path(__file__).resolve().parents[1] / "static"
@@ -22,7 +21,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.3")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.4")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 
@@ -48,7 +47,7 @@ def create_app(db_path=None, secure_cookie=None):
     async def missing(_,exc):
         return JSONResponse({"detail":str(exc)},status_code=404)
 
-    @app.exception_handler(sqlite3.IntegrityError)
+    @app.exception_handler(IntegrityConflict)
     async def integrity(_,exc):
         return JSONResponse({"detail":"The operation conflicts with an existing record or constraint."},status_code=409)
 
@@ -90,8 +89,8 @@ def create_app(db_path=None, secure_cookie=None):
             limit = one(conn,"SELECT * FROM login_limits WHERE client=?",(client,))
             if limit and limit["attempts"] >= 20:
                 raise HTTPException(429,"Too many sign-in attempts. Try again in five minutes.")
-            conn.execute("""INSERT INTO login_limits VALUES(?,?,1) ON CONFLICT(client) DO UPDATE SET attempts=attempts+1""",(client,t))
-            user = one(conn,"SELECT * FROM users WHERE username=? COLLATE NOCASE",(body.username,))
+            conn.execute("""INSERT INTO login_limits VALUES(?,?,1) ON CONFLICT(client) DO UPDATE SET attempts=login_limits.attempts+1""",(client,t))
+            user = one(conn,"SELECT * FROM users WHERE lower(username)=lower(?)",(body.username,))
         valid = sec.verify_password(body.password,user["password_hash"] if user else dummy_hash)
         if not valid or not user or not user["active"]:
             raise HTTPException(401,"Invalid username or password.")
@@ -127,7 +126,7 @@ def create_app(db_path=None, secure_cookie=None):
     def create_branch(body:m.Branch,user=Depends(actor)):
         allow(user,"admin")
         with db.write() as conn:
-            ident=conn.execute("INSERT INTO branches(name) VALUES(?)",(body.name,)).lastrowid
+            ident=conn.execute("INSERT INTO branches(name) VALUES(?) RETURNING id",(body.name,)).fetchone()["id"]
             s.audit(conn,user,"branch.created",{"branch_id":ident},ident)
             return {"id":ident,"name":body.name}
 
@@ -144,7 +143,7 @@ def create_app(db_path=None, secure_cookie=None):
         with db.write() as conn:
             if body.branch_id:
                 scope(conn,body.branch_id,user)
-            ident=conn.execute("INSERT INTO users(username,password_hash,role,branch_id) VALUES(?,?,?,?)",(body.username,password_hash,body.role,body.branch_id)).lastrowid
+            ident=conn.execute("INSERT INTO users(username,password_hash,role,branch_id) VALUES(?,?,?,?) RETURNING id",(body.username,password_hash,body.role,body.branch_id)).fetchone()["id"]
             s.audit(conn,user,"user.created",{"user_id":ident,"role":body.role},body.branch_id)
             return {"id":ident,"username":body.username,"role":body.role,"branch_id":body.branch_id}
 
@@ -180,7 +179,7 @@ def create_app(db_path=None, secure_cookie=None):
     def supplier(body:m.Supplier,user=Depends(actor)):
         allow(user,"admin","manager")
         with db.write() as conn:
-            ident=conn.execute("INSERT INTO suppliers(name,contact) VALUES(?,?)",(body.name,body.contact)).lastrowid
+            ident=conn.execute("INSERT INTO suppliers(name,contact) VALUES(?,?) RETURNING id",(body.name,body.contact)).fetchone()["id"]
             s.audit(conn,user,"supplier.created",{"supplier_id":ident})
             return {"id":ident,"name":body.name}
 
@@ -188,7 +187,7 @@ def create_app(db_path=None, secure_cookie=None):
     def add_product(body:m.Product,user=Depends(actor)):
         allow(user,"admin")
         with db.write() as conn:
-            ident=conn.execute("INSERT INTO products(sku,name,price_cents,reorder_level) VALUES(?,?,?,?)",(body.sku,body.name,body.price_cents,body.reorder_level)).lastrowid
+            ident=conn.execute("INSERT INTO products(sku,name,price_cents,reorder_level) VALUES(?,?,?,?) RETURNING id",(body.sku,body.name,body.price_cents,body.reorder_level)).fetchone()["id"]
             s.audit(conn,user,"product.created",{"product_id":ident})
             return {"id":ident,**body.model_dump()}
 

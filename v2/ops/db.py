@@ -7,6 +7,10 @@ from pathlib import Path
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATION_2 = Path(__file__).with_name("migrations") / "002_operations.sql"
 LATEST_VERSION = 2
+PG_SCHEMA = Path(__file__).with_name("postgres_schema.sql")
+
+class IntegrityConflict(Exception):
+    """Backend-neutral constraint failure."""
 
 def apply_script(conn, path):
     """Execute complete statements without sqlite3.executescript's implicit COMMIT."""
@@ -26,8 +30,12 @@ def now():
 class Database:
     def __init__(self, path):
         self.path = str(path)
+        self.is_postgres = self.path.startswith(("postgresql://", "postgres://"))
 
     def connect(self):
+        if self.is_postgres:
+            from .postgres import connect
+            return connect(self.path)
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
@@ -35,6 +43,8 @@ class Database:
         return conn
 
     def init(self):
+        if self.is_postgres:
+            return self.init_postgres()
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         conn = self.connect()
         try:
@@ -61,13 +71,37 @@ class Database:
         finally:
             conn.close()
 
+    def lock_postgres(self, conn):
+        # Serialize application writers within the same database/schema.
+        # The transaction releases the lock on commit, rollback or disconnect.
+        conn.execute("SET LOCAL lock_timeout = '10s'")
+        conn.execute("SELECT pg_advisory_xact_lock(194761032, hashtext(current_schema()))")
+
+    def init_postgres(self):
+        with self.write() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS em_schema_version (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                version INTEGER NOT NULL)""")
+            row = one(conn, "SELECT version FROM em_schema_version WHERE singleton=1")
+            if row is None:
+                apply_script(conn, PG_SCHEMA)
+                conn.execute("INSERT INTO em_schema_version VALUES(1,?)", (LATEST_VERSION,))
+            elif row["version"] != LATEST_VERSION:
+                raise RuntimeError(f"Unsupported PostgreSQL schema version: {row['version']}")
+
     @contextmanager
     def read(self):
         conn = self.connect()
         try:
-            conn.execute("BEGIN")
+            if self.is_postgres:
+                conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            else:
+                conn.execute("BEGIN")
             yield conn
             conn.commit()
+        except sqlite3.IntegrityError as exc:
+            conn.rollback()
+            raise IntegrityConflict() from exc
         except BaseException:
             conn.rollback()
             raise
@@ -79,9 +113,16 @@ class Database:
         conn = self.connect()
         try:
             # Reserve the write lock before reading inventory or cash state.
-            conn.execute("BEGIN IMMEDIATE")
+            if self.is_postgres:
+                conn.execute("BEGIN ISOLATION LEVEL READ COMMITTED")
+                self.lock_postgres(conn)
+            else:
+                conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.commit()
+        except sqlite3.IntegrityError as exc:
+            conn.rollback()
+            raise IntegrityConflict() from exc
         except BaseException:
             conn.rollback()
             raise

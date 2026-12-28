@@ -1,6 +1,6 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.4 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.5 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
@@ -161,6 +161,21 @@ POST /api/branches/{branch}/shift/close  {"counted_cents": 10900}
 
 Errors: 401 invalid session, 403 unauthorized action/branch, 404 missing record, 409 business conflict, 422 invalid input, 429 login throttle.
 
+## SQLite backup and recovery (alpha.5)
+
+The offline operator can capture a consistent online SQLite snapshot even when committed writes remain in the WAL. The utility uses SQLite's backup API, checks database and foreign-key integrity, records table counts and a SHA-256 digest, and writes a completion manifest. It intentionally removes sessions and login rate-limit records from the **copy**, so restored users must sign in again. The source is not modified. No password hashes are printed; they remain in the database file.
+
+```bash
+mkdir -p backups recovery
+python -m ops.recovery backup --source data/operations.db --bundle backups/snapshot-001
+python -m ops.recovery verify --bundle backups/snapshot-001
+python -m ops.recovery restore --bundle backups/snapshot-001 --target recovery/restored.db
+```
+
+Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts only the current SQLite schema and does not restore PostgreSQL or import from one engine to another. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
+
+Seven new tests exercise a recovered authenticated API, inventory parity, WAL consistency, corruption, malformed/foreign schemas, symlinks and no-overwrite behavior. The suite always exercises SQLite recovery, including when CI also runs operations against PostgreSQL.
+
 ## Testing
 
 ```bash
@@ -172,13 +187,15 @@ python -m unittest discover -s e2e -v
 
 The default test suite uses a temporary SQLite database. Set `EM_TEST_PG_DSN` to a dedicated test PostgreSQL URI (not a real business database) to run the operation tests in disposable, randomly named schemas; the SQLite migration tests still use SQLite. The PostgreSQL CI job starts a PostgreSQL 16 service. The browser suite starts a separate local server and uses only fictional sample data. Set `EM_SCREENSHOTS` to a directory to capture the overview and mobile view. Set `CHROMIUM_PATH` only if using a locally installed Chromium executable.
 
+Alpha.5 passes 53 local API/integration, migration and recovery tests; hosted verification follows in the branch workflow.
+
 Verification: [Alpha.4 GitHub Actions](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52395555061) passed 46 SQLite API/integration/migration tests, 44 equivalent operation tests on PostgreSQL 16 (the PostgreSQL job also runs two SQLite-only migration tests), and all four Chromium browser workflows, including the CSV download. The current [overview](docs/screenshots/overview.png), [transfers](docs/screenshots/transfers.png), [returns](docs/screenshots/returns.png) and [mobile](docs/screenshots/mobile.png) captures come from that successful run with fictional data. Docker deployment, high-throughput operation and production recovery remain unverified.
 
 ## Roadmap & boundaries
 
 This is an alpha, not production-ready. The next increments are:
 1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases. Do not reuse idempotency references with a modified payload; browser keys are retained during a form retry, not across page reloads.
-2. Expand PostgreSQL operational verification, backup/restore, SQLite data import, schema upgrades and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
+2. Expand PostgreSQL operational verification and native PostgreSQL backup/restore, SQLite data import, schema upgrades and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
 3. Extend the return workflow for damaged goods, non-restocking returns, formal reversal review, and location-aware user administration. Add paging/search to the returnable sales list.
 4. Stronger session lifecycle, account recovery, distributed login throttling, backups, structured logs, paginated history and export.
 5. Preserve a safe free public demo with fictional, isolated data; do not deploy this authenticated alpha with real customer records.

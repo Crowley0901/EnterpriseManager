@@ -1,0 +1,110 @@
+"""Migration validation and PostgreSQL 16 integration (real CI service)."""
+import os
+import tempfile
+import unittest
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlencode
+from fastapi.testclient import TestClient
+from ops.api import create_app,COOKIE
+from ops.db import Database
+from ops.seed import bootstrap
+from ops.security import issue_session
+from ops.recovery import backup,RecoveryError
+from ops.migrate import checked_import,validate_schema,row_fingerprint,MigrationError,MAX_INT
+
+PASSWORD="fictional-import-password-123"
+HEADERS={"X-EM-Request":"1"}
+PG=os.environ.get("EM_TEST_PG_DSN")
+
+class ImportValidationTests(unittest.TestCase):
+    def test_schema_validation_rejects_system_names_and_sql(self):
+        for name in ("public","pg_catalog","information_schema","a;drop","TEST","x"):
+            with self.subTest(name=name),self.assertRaises(MigrationError):
+                validate_schema(name)
+        self.assertEqual(validate_schema("em_import"),"em_import")
+
+    def test_fingerprint_is_typed_ordered_and_length_framed(self):
+        self.assertNotEqual(row_fingerprint([(1,"2")]),row_fingerprint([("1",2)]))
+        self.assertNotEqual(row_fingerprint([(1,),(2,)]),row_fingerprint([(2,),(1,)]))
+        self.assertNotEqual(row_fingerprint([("ab","c")]),row_fingerprint([("a","bc")]))
+        with self.assertRaises(MigrationError):
+            row_fingerprint([(1.5,)])
+
+    def test_invalid_dsn_refused_before_touching_snapshot(self):
+        with self.assertRaisesRegex(MigrationError,"connection URI"):
+            checked_import("/missing","sqlite:///test","em_import")
+
+@unittest.skipUnless(PG,"Requires the PostgreSQL CI service")
+class PostgreSQLImportTests(unittest.TestCase):
+    def setUp(self):
+        import psycopg
+        from psycopg import sql
+        self.psycopg=psycopg;self.sql=sql
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.source=self.root/"source.db";self.bundle=self.root/"snapshot"
+        self.schema="em_import_"+uuid.uuid4().hex[:24]
+        self.addCleanup(self.drop)
+        self.db=Database(self.source);bootstrap(self.db,"owner",PASSWORD,demo=True)
+        self.original=TestClient(create_app(str(self.source)),headers=HEADERS);self.addCleanup(self.original.close)
+        self.assertEqual(self.original.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
+        self.assertEqual(self.original.post("/api/branches/1/transfers",json={"destination_branch_id":2,"reference":"T-IMPORT","note":"Sample","lines":[{"product_id":1,"quantity":1}]}).status_code,201)
+        self.assertEqual(self.original.post("/api/branches/1/returns",json={"sale_id":1,"reference":"R-IMPORT","reason":"Sample","lines":[{"product_id":1,"quantity":1}]}).status_code,201)
+        self.assertEqual(self.original.post("/api/branches/1/expenses",json={"reference":"E-IMPORT","description":"Sample","category":"Other","method":"cash","amount_cents":100}).status_code,201)
+        with self.db.write() as conn:
+            self.old_token=issue_session(conn,1)
+        self.scoped=PG+("&" if "?" in PG else "?")+urlencode({"options":"-csearch_path="+self.schema})
+
+    def drop(self):
+        with self.psycopg.connect(PG,autocommit=True) as conn:
+            conn.execute(self.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(self.sql.Identifier(self.schema)))
+
+    def exists(self):
+        with self.psycopg.connect(PG) as conn:
+            return bool(conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(self.schema,)).fetchone())
+
+    def test_rehearsal_rolls_back_then_apply_and_use_imported_api(self):
+        original_inventory=self.original.get("/api/branches/1/inventory").json()
+        today=datetime.now(timezone.utc).date().isoformat()
+        report_params={"start":today,"end":today}
+        report=self.original.get("/api/branches/1/report",params=report_params)
+        self.assertEqual(report.status_code,200)
+        original_report=report.json()
+        m=backup(self.source,self.bundle)
+        dry=checked_import(self.bundle,PG,self.schema)
+        self.assertEqual(dry["mode"],"rehearsal");self.assertFalse(self.exists())
+        self.assertEqual(dry["counts"],m["counts"])
+        live=checked_import(self.bundle,PG,self.schema,apply=True)
+        self.assertEqual(live["counts"],m["counts"]);self.assertTrue(self.exists())
+        restored=TestClient(create_app(self.scoped),headers=HEADERS,cookies={COOKIE:self.old_token})
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.get("/api/branches/1/inventory").status_code,401)
+        self.assertEqual(restored.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
+        self.assertEqual(restored.get("/api/branches/1/inventory").json(),original_inventory)
+        self.assertEqual(restored.get("/api/branches/1/report",params=report_params).json(),original_report)
+        self.assertEqual(restored.post("/api/products",json={"sku":"AFTER","name":"After import","price_cents":100,"reorder_level":2}).status_code,201)
+        with Database(self.scoped).read() as conn:
+            self.assertEqual(conn.execute("SELECT id FROM products WHERE sku='AFTER'").fetchone()[0],6)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sale_returns").fetchone()[0],1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_transfers").fetchone()[0],1)
+        with self.assertRaisesRegex(MigrationError,"already exists"):
+            checked_import(self.bundle,PG,self.schema,apply=True)
+
+    def test_failure_rolls_back_everything(self):
+        with self.db.write() as conn:
+            conn.execute("INSERT INTO products(id,sku,name,price_cents,reorder_level) VALUES(?,?,?,?,?)",(MAX_INT,"EDGE","Edge",100,0))
+        backup(self.source,self.bundle)
+        with self.assertRaisesRegex(MigrationError,"Identity exhausted"):
+            checked_import(self.bundle,PG,self.schema,apply=True)
+        self.assertFalse(self.exists())
+
+    def test_existing_schema_never_touched(self):
+        backup(self.source,self.bundle)
+        with self.psycopg.connect(PG,autocommit=True) as conn:
+            conn.execute(self.sql.SQL("CREATE SCHEMA {}").format(self.sql.Identifier(self.schema)))
+            conn.execute(self.sql.SQL("CREATE TABLE {}.keep_me (id integer)").format(self.sql.Identifier(self.schema)))
+        with self.assertRaisesRegex(MigrationError,"already exists"):
+            checked_import(self.bundle,PG,self.schema,apply=True)
+        with self.psycopg.connect(PG) as conn:
+            self.assertIsNotNone(conn.execute("SELECT to_regclass(%s)",(self.schema+".keep_me",)).fetchone()[0])

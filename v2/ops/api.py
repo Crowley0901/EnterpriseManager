@@ -21,7 +21,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.5")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.6")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 

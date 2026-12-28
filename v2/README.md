@@ -1,6 +1,6 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.5 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.6 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
@@ -116,7 +116,7 @@ flowchart LR
 - Reports use UTC calendar dates and present gross sales, refunds recognized on their own dates, and net sales rather than net profit. A late refund can make net sales negative for its return period. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
 - The shared catalog is global, but inventory, sales, receipts, expenses, shifts and branch audit records are filtered by branch. Global administrative audit is separate.
 - Schema v2 automatically migrates the original v1 database under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
-- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. Upgrades from older PostgreSQL schemas and SQLite data import are not implemented.
+- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. An explicit verified SQLite-to-PostgreSQL import is available for a new schema (alpha.6). Upgrades from older PostgreSQL schemas remain unsupported.
 - No real payment processor, tax engine, payroll, customer data or business-specific credentials.
 
 ## Authorization matrix
@@ -172,9 +172,24 @@ python -m ops.recovery verify --bundle backups/snapshot-001
 python -m ops.recovery restore --bundle backups/snapshot-001 --target recovery/restored.db
 ```
 
-Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts only the current SQLite schema and does not restore PostgreSQL or import from one engine to another. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
+Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts only the current SQLite schema and does not restore PostgreSQL directly; the separate alpha.6 import utility supports SQLite-to-PostgreSQL. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
 
 Seven new tests exercise a recovered authenticated API, inventory parity, WAL consistency, corruption, malformed/foreign schemas, symlinks and no-overwrite behavior. The suite always exercises SQLite recovery, including when CI also runs operations against PostgreSQL.
+
+## SQLite-to-PostgreSQL migration (alpha.6)
+
+Use a verified SQLite recovery bundle, a PostgreSQL 16 instance under your control and a database role permitted to create a new schema. Install `requirements-postgres.txt`. Supply the target PostgreSQL URI via `EM_MIGRATION_DSN` in your environment (do not commit it).
+
+```bash
+python -m ops.migrate --bundle backups/snapshot-001 --schema em_import
+python -m ops.migrate --bundle backups/snapshot-001 --schema em_import --apply
+```
+
+The first invocation is a real transactional rehearsal: it creates a temporary new schema, imports all parent/child rows, verifies exact typed row fingerprints and counts on both engines, restarts identity sequences after the maximum imported IDs, and rolls back. The explicit second invocation commits only after those checks. A schema that already exists is refused; no existing target is overwritten. A copied, verified SQLite image is used; sessions and login rate-limit rows are excluded by the recovery bundle. No actual connection strings, account data or raw records are printed.
+
+Stop writes to the old app and take a fresh final backup before cutover. Confirm the migration result and inspect the new schema with the application configured to use that schema via the PostgreSQL connection search path. Keep the original SQLite file and recovery bundle; no automatic switch, reverse migration, ongoing replication or native PostgreSQL backup is included. PostgreSQL locale/constraint incompatibilities, unsupported SQLite value types and exhausted identities fail safely rather than being silently normalized. A network failure during commit can leave an uncertain outcome: inspect the schema before retrying.
+
+Three validation tests run locally; three integration tests require the actual PostgreSQL CI service and cover transactional rehearsal/rollback, real imported API use, identity continuation, and refusal to overwrite an existing schema.
 
 ## Testing
 
@@ -195,7 +210,7 @@ Verification: [Alpha.4 GitHub Actions](https://github.com/Crowley0901/Enterprise
 
 This is an alpha, not production-ready. The next increments are:
 1. Extend the passing browser checks to supplier receipts, account administration and additional accessibility cases. Do not reuse idempotency references with a modified payload; browser keys are retained during a form retry, not across page reloads.
-2. Expand PostgreSQL operational verification and native PostgreSQL backup/restore, SQLite data import, schema upgrades and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
+2. Expand PostgreSQL operational verification and native PostgreSQL backup/restore, performance and schema upgrades and deployment-specific concurrency checks; add React/TypeScript only where component/state complexity justifies the move.
 3. Extend the return workflow for damaged goods, non-restocking returns, formal reversal review, and location-aware user administration. Add paging/search to the returnable sales list.
 4. Stronger session lifecycle, account recovery, distributed login throttling, backups, structured logs, paginated history and export.
 5. Preserve a safe free public demo with fictional, isolated data; do not deploy this authenticated alpha with real customer records.

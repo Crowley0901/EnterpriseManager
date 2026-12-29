@@ -3,6 +3,20 @@ A full-stack portfolio demo for inventory, sales and stock operations. The origi
 
 **[Launch the live Enterprise Manager demo](https://enterprisemanager.onrender.com)** · Fictional data; the free service may take a moment to wake up.
 
+## Latest engineering milestone — v2
+
+**[Enterprise Manager 2.0 — Operations Platform](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2)** · Alpha 6, separate local development application.
+
+Authenticated sales, inventory, purchasing, transfers, returns, cash reconciliation, report export, verified SQLite backup/recovery and transactional migration into a new PostgreSQL schema.
+
+**Verification:** 63 distinct passing checks (56 SQLite/API, 3 PostgreSQL import, 4 Chromium); 44 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52412271285).
+
+[Architecture, setup and limitations](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2#architecture) · [Source code](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2) · [Browser captures](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2/docs/screenshots) · [Development pull request](https://github.com/Crowley0901/EnterpriseManager/pull/1)
+
+![Enterprise Manager 2.0 — Operations Platform verified browser capture using fictional records](https://raw.githubusercontent.com/Crowley0901/EnterpriseManager/v2/operations-platform/v2/docs/screenshots/overview.png)
+
+The live demonstration above is v1. The newer alpha remains local-only and has not been deployed as a production service.
+
 ## Why it exists
 Small businesses need accurate stock and sales data. This prototype illustrates a transaction-safe workflow, role-based API checks, low-stock alerts and audit history rather than a production accounting or payment system.
 

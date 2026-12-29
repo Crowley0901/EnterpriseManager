@@ -22,6 +22,10 @@ A branch-aware operations workspace for small businesses, inspired by Anthony So
 
 ## Purchase order workflow (alpha.8)
 
+![Verified browser capture of a partial purchase delivery and linked receipt](docs/screenshots/purchase-orders.png)
+
+[Alpha.8 GitHub Actions](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52575957968) passed **88 distinct checks**: 75 SQLite/API and recovery checks, six additional PostgreSQL-specific checks, and seven Chromium workflows. The PostgreSQL 16 job passed all 81 tests, including 59 repeated business-operation tests. The screenshot was produced in the successful browser test using fictional records.
+
 A purchase order establishes a branch-scoped commitment to a supplier. It records agreed integer-cent unit costs and ordered quantities, but **does not move stock or record a payment**. The separate direct receipt workflow remains available for unplanned stock arrivals.
 
 1. An administrator or branch manager creates a multi-product order. An identical order reference retries safely; a changed payload conflicts.

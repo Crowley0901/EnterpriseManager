@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from fastapi.testclient import TestClient
 from ops.api import create_app,COOKIE
-from ops.db import Database
+from ops.db import Database,SCHEMA,MIGRATION_2,apply_script,LATEST_VERSION
 from ops.seed import bootstrap
 from ops.security import issue_session
 from ops.recovery import backup,RecoveryError
@@ -65,6 +65,11 @@ class PostgreSQLImportTests(unittest.TestCase):
             return bool(conn.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s",(self.schema,)).fetchone())
 
     def test_rehearsal_rolls_back_then_apply_and_use_imported_api(self):
+        first=self.original.get("/api/branches/1/stock-counts/snapshot").json()[0]
+        line={k:first[k] for k in ("product_id","expected_quantity","expected_movement_id")}
+        line["counted_quantity"]=line["expected_quantity"]+1
+        count=self.original.post("/api/branches/1/stock-counts",json={"reference":"IMPORT-COUNT","reason":"Fictional inventory count","lines":[line]})
+        self.assertEqual(count.status_code,201)
         original_inventory=self.original.get("/api/branches/1/inventory").json()
         today=datetime.now(timezone.utc).date().isoformat()
         report_params={"start":today,"end":today}
@@ -83,6 +88,14 @@ class PostgreSQLImportTests(unittest.TestCase):
         self.assertEqual(restored.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
         self.assertEqual(restored.get("/api/branches/1/inventory").json(),original_inventory)
         self.assertEqual(restored.get("/api/branches/1/report",params=report_params).json(),original_report)
+        count_detail=restored.get("/api/branches/1/stock-counts/"+str(count.json()["id"])).json()
+        self.assertEqual(count_detail["lines"],count.json()["lines"])
+        next_snapshot=restored.get("/api/branches/1/stock-counts/snapshot").json()[0]
+        next_line={k:next_snapshot[k] for k in ("product_id","expected_quantity","expected_movement_id")}
+        next_line["counted_quantity"]=next_line["expected_quantity"]-1
+        next_count=restored.post("/api/branches/1/stock-counts",json={"reference":"AFTER-IMPORT","reason":"Second inventory count","lines":[next_line]})
+        self.assertEqual(next_count.status_code,201)
+        self.assertGreater(next_count.json()["id"],count.json()["id"])
         self.assertEqual(restored.post("/api/products",json={"sku":"AFTER","name":"After import","price_cents":100,"reorder_level":2}).status_code,201)
         with Database(self.scoped).read() as conn:
             self.assertEqual(conn.execute("SELECT id FROM products WHERE sku='AFTER'").fetchone()[0],6)
@@ -90,6 +103,46 @@ class PostgreSQLImportTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_transfers").fetchone()[0],1)
         with self.assertRaisesRegex(MigrationError,"already exists"):
             checked_import(self.bundle,PG,self.schema,apply=True)
+
+    def test_existing_postgres_v2_schema_upgrades_in_place(self):
+        with self.psycopg.connect(PG,autocommit=True) as conn:
+            conn.execute(self.sql.SQL("CREATE SCHEMA {}").format(self.sql.Identifier(self.schema)))
+        db=Database(self.scoped)
+        db.init()
+        # Remove the v3 additions to simulate an existing v2 instance with data.
+        with db.write() as conn:
+            conn.execute("DROP TABLE stock_count_lines")
+            conn.execute("DROP TABLE stock_counts")
+            conn.execute("DROP INDEX ledger_product_version")
+            conn.execute("ALTER TABLE ledger DROP CONSTRAINT ledger_reason_check")
+            conn.execute("ALTER TABLE ledger ADD CONSTRAINT ledger_reason_check CHECK(reason IN ('sale','receipt','return','transfer_out','transfer_in'))")
+            conn.execute("UPDATE em_schema_version SET version=2")
+            conn.execute("INSERT INTO branches(name) VALUES('Prior branch')")
+            conn.execute("INSERT INTO users(username,password_hash,role) VALUES('prior','not-real','admin')")
+            conn.execute("INSERT INTO products(sku,name,price_cents,reorder_level) VALUES('OLD','Prior product',200,1)")
+            conn.execute("INSERT INTO ledger(branch_id,product_id,user_id,delta,reason,reference_id,created_at) VALUES(1,1,1,5,'receipt',1,'2026-01-01')")
+        db.init();db.init()
+        with db.read() as conn:
+            self.assertEqual(conn.execute("SELECT version FROM em_schema_version").fetchone()[0],LATEST_VERSION)
+            self.assertEqual(conn.execute("SELECT delta FROM ledger WHERE id=1").fetchone()[0],5)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_counts").fetchone()[0],0)
+
+    def test_legacy_sqlite_bundle_imports_into_v3(self):
+        path=self.root/"old.db"
+        conn=Database(path).connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            apply_script(conn,SCHEMA);apply_script(conn,MIGRATION_2)
+            conn.execute("INSERT INTO branches VALUES(4,'Legacy')")
+            conn.commit()
+        finally:conn.close()
+        old=backup(path,self.bundle)
+        self.assertEqual(old["schema_version"],2)
+        result=checked_import(self.bundle,PG,self.schema,apply=True)
+        self.assertEqual(result["counts"]["stock_counts"],0)
+        self.assertEqual(result["counts"]["branches"],1)
+        with Database(self.scoped).read() as conn:
+            self.assertEqual(conn.execute("SELECT name FROM branches WHERE id=4").fetchone()[0],"Legacy")
 
     def test_failure_rolls_back_everything(self):
         with self.db.write() as conn:

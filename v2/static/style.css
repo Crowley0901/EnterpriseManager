@@ -20,3 +20,7 @@ progress.track{width:100%;border:0;appearance:none}progress.track::-webkit-progr
 }
 
 .report-download{display:inline-flex;align-items:center;padding:9px 13px;border:1px solid #a8c9bf;border-radius:7px;color:#246b59;font-weight:650;text-decoration:none;background:#f2faf6;white-space:nowrap}.report-download:hover{background:#e2f3ec}.report-download:focus-visible{outline:3px solid #77b8a7;outline-offset:2px}
+
+/* Count entry is intentionally blank until an operator records a physical quantity. */
+.count-input{min-width:7rem;width:9rem;max-width:100%}
+#count-detail{margin-top:1rem}

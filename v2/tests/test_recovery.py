@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
 from ops.api import create_app,COOKIE
-from ops.db import Database
+from ops.db import Database,SCHEMA,MIGRATION_2,apply_script,LATEST_VERSION
 from ops.security import hash_password, issue_session
 from ops.seed import bootstrap
 from ops.recovery import backup,verify,restore,RecoveryError,DATA,MANIFEST
@@ -56,6 +56,45 @@ class SQLiteRecoveryTests(unittest.TestCase):
             self.assertIsNone(conn.execute("PRAGMA foreign_key_check").fetchone())
         if os.name=="posix":
             self.assertEqual(self.target.stat().st_mode & 0o777,0o600)
+
+    def test_legacy_v2_bundle_restores_and_upgrades_without_data_loss(self):
+        source=self.root/"legacy.db"
+        conn=Database(source).connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            apply_script(conn,SCHEMA);apply_script(conn,MIGRATION_2)
+            conn.execute("INSERT INTO branches VALUES(10,'Legacy branch')")
+            conn.execute("INSERT INTO products VALUES(20,'LEGACY','Legacy product',100,2)")
+            conn.execute("INSERT INTO stock VALUES(10,20,7)")
+            conn.commit()
+        finally:conn.close()
+        manifest=backup(source,self.bundle)
+        self.assertEqual(manifest["schema_version"],2)
+        self.assertNotIn("stock_counts",manifest["counts"])
+        self.assertEqual(restore(self.bundle,self.target),manifest)
+        Database(self.target).init()
+        with Database(self.target).read() as c:
+            self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0],LATEST_VERSION)
+            self.assertEqual(c.execute("SELECT quantity FROM stock WHERE branch_id=10").fetchone()[0],7)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM stock_counts").fetchone()[0],0)
+        self.assertEqual(verify(self.bundle),manifest)
+
+    def test_count_history_survives_backup_restore(self):
+        client=TestClient(create_app(str(self.source)),headers=HEADERS);self.addCleanup(client.close)
+        self.assertEqual(client.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
+        first=client.get("/api/branches/1/stock-counts/snapshot").json()[0]
+        line={k:first[k] for k in ("product_id","expected_quantity","expected_movement_id")}
+        line["counted_quantity"]=line["expected_quantity"]+1
+        response=client.post("/api/branches/1/stock-counts",json={"reference":"BACKUP-COUNT","reason":"Fictional count","lines":[line]})
+        self.assertEqual(response.status_code,201)
+        ident=response.json()["id"]
+        manifest=backup(self.source,self.bundle)
+        self.assertEqual(manifest["counts"]["stock_counts"],1)
+        self.assertEqual(manifest["counts"]["stock_count_lines"],1)
+        restore(self.bundle,self.target)
+        with Database(self.target).read() as c:
+            self.assertEqual(c.execute("SELECT counted_quantity FROM stock_count_lines WHERE count_id=?",(ident,)).fetchone()[0],line["counted_quantity"])
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger WHERE reason='count_adjustment'").fetchone()[0],1)
 
     def test_online_backup_includes_committed_wal_state(self):
         conn=self.db.connect();self.addCleanup(conn.close)

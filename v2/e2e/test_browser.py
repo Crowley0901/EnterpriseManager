@@ -159,5 +159,27 @@ class BrowserTests(unittest.TestCase):
         page.get_by_role("button",name="Inventory",exact=True).click()
         expect(page.get_by_role("row").filter(has_text="House coffee").get_by_role("cell",name="1",exact=True)).to_be_visible()
 
+    def test_z_physical_stock_count(self):
+        page=self.signed_in({"width":1440,"height":900})
+        page.get_by_role("button",name="Stock counts",exact=True).click()
+        expect(page.get_by_role("heading",name="Physical stock count")).to_be_visible()
+        field=page.get_by_label("Counted quantity for House coffee",exact=True)
+        expect(field).to_have_value("")
+        field.fill("0")
+        page.get_by_label("Count reason",exact=True).fill("Fictional physical count")
+        expect(page.locator("#count-summary")).to_contain_text("1 counted")
+        page.once("dialog",lambda dialog:dialog.accept())
+        page.get_by_role("button",name="Apply stock count").click()
+        expect(page.get_by_role("status").filter(has_text="Stock count #")).to_be_visible()
+        expect(page.get_by_role("cell",name="Fictional physical count",exact=True)).to_be_visible()
+        page.get_by_role("button",name="View count",exact=False).first.click()
+        expect(page.locator("#count-detail")).to_contain_text("House coffee")
+        path=os.environ.get("EM_SCREENSHOTS")
+        if path:
+            page.screenshot(path=str(Path(path)/"stock-counts.png"),full_page=True)
+        page.get_by_role("button",name="Inventory",exact=True).click()
+        expect(page.get_by_role("row").filter(has_text="House coffee").get_by_role("cell",name="0",exact=True)).to_be_visible()
+
 if __name__=="__main__":
     unittest.main()
+

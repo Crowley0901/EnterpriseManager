@@ -114,3 +114,24 @@ class SaleReturn(Input):
         if len({line.product_id for line in self.lines}) != len(self.lines):
             raise ValueError("Combine duplicate product lines.")
         return self
+
+# IDs and quantities in count snapshots stay within JavaScript's exact integer range.
+SnapshotInteger = Annotated[int, Field(strict=True, ge=0, le=2**53-1)]
+CountQuantity = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
+
+class CountLine(Input):
+    product_id: Annotated[int, Field(strict=True, gt=0, le=2**53-1)]
+    expected_quantity: SnapshotInteger
+    expected_movement_id: SnapshotInteger
+    counted_quantity: CountQuantity
+
+class StockCount(Input):
+    reference: Ref
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=240)]
+    lines: Annotated[list[CountLine], Field(min_length=1,max_length=100)]
+
+    @model_validator(mode="after")
+    def unique_products(self):
+        if len({line.product_id for line in self.lines}) != len(self.lines):
+            raise ValueError("Count each product only once.")
+        return self

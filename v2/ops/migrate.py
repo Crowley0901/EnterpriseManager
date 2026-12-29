@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from .db import LATEST_VERSION, PG_SCHEMA, apply_script
+from .db import LATEST_VERSION, PG_SCHEMA, apply_script, Database
 from .recovery import restore, read_only, RecoveryError
 
 # Parent tables before child tables. Primary-key ordering is deterministic on
@@ -24,7 +24,8 @@ ORDER=(
     ("receipts",("id",)),("receipt_lines",("receipt_id","product_id")),
     ("expenses",("id",)),("stock_transfers",("id",)),
     ("transfer_lines",("transfer_id","product_id")),("sale_returns",("id",)),
-    ("return_lines",("return_id","product_id")),("ledger",("id",)),
+    ("return_lines",("return_id","product_id")),("stock_counts",("id",)),
+    ("stock_count_lines",("count_id","product_id")),("ledger",("id",)),
     ("audit",("id",)),("sessions",("token_hash",)),("login_limits",("client",)),
 )
 SCHEMA_NAME=re.compile(r"[a-z][a-z0-9_]{2,47}\Z")
@@ -66,8 +67,11 @@ def checked_import(bundle,dsn,schema,*,apply=False):
         # read directly from a source file that may change during the import.
         snapshot=Path(temp)/"snapshot.db"
         manifest=restore(bundle,snapshot)
+        # Upgrade only the verified private copy of an older bundle.
+        if manifest["schema_version"] != LATEST_VERSION:
+            Database(snapshot).init()
         try:
-            with closing(read_only(snapshot,immutable=True)) as src, psycopg.connect(dsn,connect_timeout=10) as conn:
+            with closing(read_only(snapshot)) as src, psycopg.connect(dsn,connect_timeout=10) as conn:
                 # psycopg connection context commits on success, rolls back on error.
                 conn.execute("SET LOCAL lock_timeout = '10s'")
                 conn.execute("SET LOCAL statement_timeout = '120s'")
@@ -104,7 +108,7 @@ def checked_import(bundle,dsn,schema,*,apply=False):
                     with conn.cursor(name="verify_"+table) as dest:
                         dest.execute(query)
                         after=row_fingerprint(dest)
-                    if before!=after or before[0]!=manifest["counts"][table]:
+                    if before!=after or before[0]!=manifest["counts"].get(table,0):
                         raise MigrationError(f"Row verification failed for {table}.")
                     counts[table]=before[0]
                     if keys==("id",):

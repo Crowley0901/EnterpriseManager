@@ -30,7 +30,7 @@ const methods=[["cash","Cash"],["card","Card"],["transfer","Bank transfer"]];
 const action=(label)=>'<button type="submit" class="primary">'+esc(label)+'</button>';
 function setContent(html){$("#content").innerHTML=html}
 function bindForm(id,handler){const f=$("#"+id);if(!f)return;f.addEventListener("submit",async e=>{e.preventDefault();const btn=f.querySelector('button[type="submit"]');if(btn?.disabled)return;if(btn)btn.disabled=true;$("#branch").disabled=true;$("#nav").querySelectorAll("button").forEach(b=>b.disabled=true);try{await handler(Object.fromEntries(new FormData(f)))}catch(err){flash(err.message,true)}finally{if(btn)btn.disabled=false;$("#branch").disabled=false;$("#nav").querySelectorAll("button").forEach(b=>b.disabled=false)}})}
-function renderNav(){const pages=[["overview","Overview",!role("cashier")],["pos","Point of sale",role("admin","manager","cashier")],["inventory","Inventory",true],["receipts","Purchases",role("admin","manager","viewer")],["transfers","Transfers",role("admin","manager","viewer")],["returns","Returns",role("admin","manager")],["cash","Cash register",true],["activity","Activity",true],["admin","Administration",role("admin")]];$("#nav").innerHTML=pages.filter(p=>p[2]).map(([id,name])=>'<button data-page="'+id+'" class="'+(id===state.page?"active":"")+'">'+name+'</button>').join("");$("#nav").querySelectorAll("button").forEach(b=>b.onclick=()=>{state.page=b.dataset.page;render()});$("#page-title").textContent=pages.find(p=>p[0]===state.page)?.[1]||"Workspace"}
+function renderNav(){const pages=[["overview","Overview",!role("cashier")],["pos","Point of sale",role("admin","manager","cashier")],["inventory","Inventory",true],["counts","Stock counts",role("admin","manager","viewer")],["receipts","Purchases",role("admin","manager","viewer")],["transfers","Transfers",role("admin","manager","viewer")],["returns","Returns",role("admin","manager")],["cash","Cash register",true],["activity","Activity",true],["admin","Administration",role("admin")]];$("#nav").innerHTML=pages.filter(p=>p[2]).map(([id,name])=>'<button data-page="'+id+'" class="'+(id===state.page?"active":"")+'">'+name+'</button>').join("");$("#nav").querySelectorAll("button").forEach(b=>b.onclick=()=>{state.page=b.dataset.page;render()});$("#page-title").textContent=pages.find(p=>p[0]===state.page)?.[1]||"Workspace"}
 async function launch(user){state.user=user;state.branches=await api("/api/branches");state.branch=state.branches[0]?.id;state.page=role("cashier")?"pos":"overview";$("#identity").textContent=user.username+" · "+user.role;$("#branch").innerHTML=state.branches.map(b=>'<option value="'+b.id+'">'+esc(b.name)+'</option>').join("");$("#login").hidden=true;$("#workspace").hidden=false;await render()}
 async function render(){const version=++state.load;$("#notice").hidden=true;renderNav();$("#context").textContent=state.branches.find(b=>b.id===state.branch)?.name||"Operations";
   if(!state.branch){setContent('<p>No branches configured. Create one with the administrator API.</p>');return}
@@ -41,6 +41,7 @@ async function render(){const version=++state.load;$("#notice").hidden=true;rend
     if(state.page==="overview")await overview(version);
     else if(state.page==="pos")pos(shift);
     else if(state.page==="inventory")inventoryPage();
+    else if(state.page==="counts")await countsPage(version);
     else if(state.page==="receipts")await purchases(version);
     else if(state.page==="cash")await cash(shift,version);
     else if(state.page==="transfers")await transfers(version);
@@ -59,6 +60,61 @@ async function overview(v){const r=await api(endpoint("report?start="+state.star
   bindForm("date-filter",async d=>{state.start=d.start;state.end=d.end;await render()})
 }
 function inventoryPage(){setContent(panel("Product inventory",'<div class="toolbar">'+input("search","Search products","search",'id="search" placeholder="Name or SKU"')+'<small>Quantities are specific to the selected branch.</small></div><div id="stock-table"></div>'));const draw=()=>{let q=$("#search").value.toLowerCase();$("#stock-table").innerHTML=table(["SKU","Product","Unit price","Stock","Reorder","Status"],state.inventory.filter(x=>(x.sku+" "+x.name).toLowerCase().includes(q)).map(x=>[esc(x.sku),esc(x.name),money(x.price_cents),num(x.quantity),num(x.reorder_level),x.quantity<=x.reorder_level?'<span class="pill warn">Low stock</span>':'<span class="pill good">Available</span>']))};$("#search").oninput=draw;draw()}
+async function countsPage(v){
+  const manager=role("admin","manager"),ref=reference(),branch=state.branch;
+  const [snapshot,history]=await Promise.all([manager?api(endpoint("stock-counts/snapshot")):[],api(endpoint("stock-counts"))]);
+  if(v!==state.load)return;
+  const countForm=manager?panel("Physical stock count",snapshot.length?
+    '<form id="count-form" class="form"><p class="muted">Count selected products. Leave uncounted rows blank. Enter zero only when the item is physically absent. Stock movements after this snapshot require a fresh count.</p>'+
+    table(["SKU","Product","System stock","Physical count","Difference"],snapshot.map(p=>[
+      esc(p.sku),esc(p.name),num(p.expected_quantity),
+      '<input class="count-input" name="count_'+p.product_id+'" aria-label="Counted quantity for '+esc(p.name)+'" type="number" min="0" max="1000000000" step="1" placeholder="Not counted">',
+      '<span id="delta_'+p.product_id+'">—</span>']))+
+    input("reason","Count reason","text",'minlength="4" maxlength="240"')+
+    '<div class="total-row"><span>Products counted and discrepancies</span><span id="count-summary">0 counted · 0 differences</span></div>'+
+    '<div class="toolbar">'+action("Apply stock count")+'<button type="button" id="count-reload">Discard and reload snapshot</button></div></form>':
+    '<p class="empty">Create products before recording a stock count.</p>'):"";
+  setContent('<div class="stack">'+countForm+panel("Count history",'<div id="count-history"></div><button id="more-counts" type="button" hidden>Load older counts</button><div id="count-detail"></div>')+'</div>');
+  let records=history.items,before=history.next_before,detailSeq=0;
+  function drawHistory(){
+    $("#count-history").innerHTML=table(["Reference","Date","Actor","Reason","Products","Differences","Net units",""],records.map(r=>[
+      esc(r.reference),esc(stamp(r.created_at)),esc(r.username),esc(r.reason),num(r.products),num(r.discrepancies),num(r.net_units),
+      '<button type="button" data-count-id="'+r.id+'" aria-label="View count '+esc(r.reference)+'">View details</button>']));
+    $("#more-counts").hidden=before===null;
+    $("#count-history").querySelectorAll("[data-count-id]").forEach(b=>b.onclick=async()=>{
+      const seq=++detailSeq;try{
+        const r=await api(endpoint("stock-counts/"+b.dataset.countId));if(v!==state.load||seq!==detailSeq)return;
+        $("#count-detail").innerHTML='<h3>Count '+esc(r.reference)+'</h3><p>'+esc(r.reason)+'</p>'+
+          table(["SKU","Product","System stock","Physical count","Difference"],r.lines.map(l=>[esc(l.sku),esc(l.name),num(l.expected_quantity),num(l.counted_quantity),num(l.delta)]));
+      }catch(e){if(v===state.load)flash(e.message,true)}
+    });
+  }
+  drawHistory();
+  $("#more-counts").onclick=async e=>{
+    const button=e.currentTarget,cursor=before;button.disabled=true;
+    try{const next=await api(endpoint("stock-counts?before="+cursor));if(v!==state.load)return;records=records.concat(next.items);before=next.next_before;drawHistory()}catch(err){if(v===state.load)flash(err.message,true)}finally{button.disabled=false}
+  };
+  if(!manager||!snapshot.length)return;
+  const form=$("#count-form");
+  const entered=()=>snapshot.filter(p=>form.elements["count_"+p.product_id].value!=="").map(p=>({
+    product_id:p.product_id,expected_quantity:p.expected_quantity,expected_movement_id:p.expected_movement_id,counted_quantity:Number(form.elements["count_"+p.product_id].value)
+  }));
+  form.oninput=()=>{
+    const lines=entered(),deltas=new Map(lines.map(p=>[p.product_id,p.counted_quantity-p.expected_quantity]));
+    for(const p of snapshot)$("#delta_"+p.product_id).textContent=deltas.has(p.product_id)?String(deltas.get(p.product_id)):"—";
+    $("#count-summary").textContent=lines.length+" counted · "+lines.filter(p=>p.counted_quantity!==p.expected_quantity).length+" differences";
+  };
+  $("#count-reload").onclick=()=>{if(confirm("Discard entered counts and reload the current inventory snapshot?"))render()};
+  bindForm("count-form",async d=>{
+    const lines=entered();
+    if(!lines.length||lines.length>100)throw Error("Count 1–100 distinct products per document.");
+    if(lines.some(p=>!Number.isSafeInteger(p.counted_quantity)||p.counted_quantity<0))throw Error("Enter a valid physical quantity.");
+    if(!confirm("Apply this physical count to the selected branch? Differences will be permanently recorded."))return;
+    const result=await api("/api/branches/"+branch+"/stock-counts",{reference:ref,reason:d.reason,lines});
+    if(v!==state.load)return;
+    await render();flash("Stock count #"+result.id+" recorded · "+result.lines.filter(l=>l.delta!==0).length+" adjustments.")
+  });
+}
 function lineTable(lines,receipt){return table(["Product","Qty",receipt?"Unit cost":"Price","Subtotal",""],lines.map((x,i)=>{let p=state.inventory.find(z=>z.id===x.product_id);let price=receipt?x.cost_cents:p.price_cents;return[esc(p.name),num(x.quantity),money(price),money(price*x.quantity),'<button class="danger" data-remove="'+i+'" aria-label="Remove '+esc(p.name)+'">Remove</button>']}))}
 function cartEditor(isReceipt){const arr=isReceipt?state.receipt:state.cart;return '<form class="form" id="add-line">'+select("product","Product",state.inventory.map(p=>[p.id,p.name+" · "+p.sku+(isReceipt?"":" ("+p.quantity+" in stock)")]))+'<div class="fields">'+input("quantity","Quantity","number",'min="1" max="100000" value="1"')+(isReceipt?input("cost","Unit cost (USD)","number",'min=".01" step=".01"'):'')+'</div>'+action("Add item")+'</form><div id="lines">'+lineTable(arr,isReceipt)+'</div>'}
 function cartWire(isReceipt,refresh){const arr=isReceipt?state.receipt:state.cart;bindForm("add-line",async d=>{let id=Number(d.product),qty=Number(d.quantity),p=state.inventory.find(z=>z.id===id);if(!p)throw Error("Create a product before adding items.");const old=arr.find(x=>x.product_id===id);if(!isReceipt&&qty+(old?.quantity||0)>p.quantity)throw Error("Not enough stock.");if(old&&isReceipt&&old.cost_cents!==cents(d.cost))throw Error("Use one unit cost per product in a receipt.");if(old)old.quantity+=qty;else arr.push({product_id:id,quantity:qty,...(isReceipt?{cost_cents:cents(d.cost)}:{})});refresh()});$("#lines").querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{arr.splice(Number(b.dataset.remove),1);refresh()})}

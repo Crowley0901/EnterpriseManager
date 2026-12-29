@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ops.db import Database, SCHEMA, apply_script
+from ops.db import Database, SCHEMA, LATEST_VERSION, apply_script
 
 class MigrationTests(unittest.TestCase):
     def test_version_one_rows_preserved_and_migration_idempotent(self):
@@ -30,7 +30,7 @@ class MigrationTests(unittest.TestCase):
             db.init()
             db.init()
             with db.read() as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],2)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],LATEST_VERSION)
                 self.assertIsNone(conn.execute("PRAGMA foreign_key_check").fetchone())
                 expense=dict(conn.execute("SELECT * FROM expenses").fetchone())
                 self.assertEqual((expense["id"],expense["amount_cents"],expense["reference"]),(8,100,"legacy-expense-8"))

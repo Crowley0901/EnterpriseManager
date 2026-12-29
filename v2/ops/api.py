@@ -5,12 +5,12 @@ import time
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, Depends, HTTPException, Request, Response
+from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query, Path as ApiPath
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import models as m, service as s, security as sec
+from . import models as m, service as s, security as sec, counting
 from .db import Database, IntegrityConflict, one, rows
 from .reporting import report_csv
 
@@ -21,7 +21,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.6")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.7")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 
@@ -196,6 +196,45 @@ def create_app(db_path=None, secure_cookie=None):
         with db.read() as conn:
             scope(conn,branch,user)
             return s.inventory(conn,branch)
+
+    @app.get("/api/branches/{branch}/stock-counts/snapshot")
+    def count_snapshot(branch:int,request:Request):
+        with db.read() as conn:
+            user=sec.current_user(conn,request.cookies.get(COOKIE))
+            if not user: raise HTTPException(401,"Sign in to continue.")
+            allow(user,"admin","manager")
+            scope(conn,branch,user)
+            return counting.snapshot(conn,branch)
+
+    @app.get("/api/branches/{branch}/stock-counts")
+    def count_history(branch:int,request:Request,before:int|None=Query(None,gt=0,le=2**63-1),limit:int=Query(25,ge=1,le=100)):
+        with db.read() as conn:
+            user=sec.current_user(conn,request.cookies.get(COOKIE))
+            if not user: raise HTTPException(401,"Sign in to continue.")
+            allow(user,"admin","manager","viewer")
+            scope(conn,branch,user)
+            return counting.history(conn,branch,before,limit)
+
+    @app.get("/api/branches/{branch}/stock-counts/{ident}")
+    def count_detail(branch:int,request:Request,ident:int=ApiPath(gt=0,le=2**63-1)):
+        with db.read() as conn:
+            user=sec.current_user(conn,request.cookies.get(COOKIE))
+            if not user: raise HTTPException(401,"Sign in to continue.")
+            allow(user,"admin","manager","viewer")
+            scope(conn,branch,user)
+            return counting.details(conn,branch,ident)
+
+    @app.post("/api/branches/{branch}/stock-counts",status_code=201)
+    def record_count(branch:int,body:m.StockCount,request:Request,response:Response):
+        with db.write() as conn:
+            # Authorization is checked within the same transaction as the adjustment.
+            user=sec.current_user(conn,request.cookies.get(COOKIE))
+            if not user: raise HTTPException(401,"Sign in to continue.")
+            allow(user,"admin","manager")
+            scope(conn,branch,user)
+            result=counting.reconcile(conn,branch,user,body)
+            if result["replayed"]: response.status_code=200
+            return result
 
     @app.get("/api/branches/{branch}/shift")
     def shift(branch:int,user=Depends(actor)):

@@ -1,6 +1,6 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.6 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.7 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
@@ -8,6 +8,7 @@ A branch-aware operations workspace for small businesses, inspired by Anthony So
 
 - **Dual persistence:** SQLite for simple local use; optional PostgreSQL for a shared database with serialized application writes and consistent report snapshots. PostgreSQL verification is tracked separately below.
 
+- **Physical stock counts:** branch-scoped, multi-product reconciliation against a captured quantity and latest movement ID. Conflicts roll back the entire count; changed lines generate signed ledger adjustments and unchanged lines retain evidence. Count history and details are available in the browser.
 - **Transfers:** atomic, multi-line transfers between branches, paired stock movements and audit history. Only admins can write to both branches.
 - **Returns:** partial returns against the immutable original sale. The server enforces the remaining quantity, historical unit price and original tender. Cash refunds reduce the current open shift; closed shifts remain unchanged. Only resellable units are supported. No real payment or refund is executed.
 - **Expense retries:** a branch-scoped reference prevents a second expense from the same request; a changed payload conflicts.
@@ -45,7 +46,7 @@ python -m uvicorn ops.api:create_app --factory --reload
 
 The bootstrap prompts for an administrator password (minimum 12 characters; no default password). Open http://127.0.0.1:8000 and sign in as `admin` with the password you chose. The `--demo` flag seeds two fictional branches, a supplier, five products and initial transactions in the Central branch. Without the flag, bootstrap creates an empty Central branch and admin. It refuses to run on an already-initialized user database.
 
-Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Inventory → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
+Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Inventory → Stock counts → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
 
 Environment:
 - `EM_DB`: database path, default `data/operations.db`, relative to the v2 working directory; or a PostgreSQL connection URI.
@@ -65,7 +66,7 @@ python -m ops.seed --demo
 python -m uvicorn ops.api:create_app --factory
 ```
 
-PowerShell: set `$env:EM_DB` instead of using `export`. Use TLS and an appropriate database role for any non-local connection. Keep the URI in an environment secret. The initializer creates the current schema atomically and refuses an unrecognized schema version. It does not import an existing SQLite database: keep a backup and use a separate database until a tested data-import utility is available.
+PowerShell: set `$env:EM_DB` instead of using `export`. Use TLS and an appropriate database role for any non-local connection. Keep the URI in an environment secret. The initializer creates the current schema atomically and refuses an unrecognized schema version. For an existing SQLite database, use the verified import procedure below rather than pointing the PostgreSQL initializer at the file.
 
 Every application write acquires a PostgreSQL transaction-scoped advisory lock before reading business state. Reports use a read-only repeatable-read snapshot. This deliberately prioritizes correctness over write throughput; a busy deployment needs measured contention, connection pooling, tuned timeouts, and a more granular locking strategy. The lock protects writers using this application boundary, not unrelated SQL clients. The PostgreSQL schema uses 64-bit integer cents and quantity columns. Database sequences may have gaps after rollbacks. Case-insensitive catalog uniqueness follows the database's case rules; non-ASCII comparison may differ from SQLite.
 
@@ -115,8 +116,8 @@ flowchart LR
 - Cookie credentials are HttpOnly, SameSite=Strict, opaque and hashed in storage. Mutations require the custom `X-EM-Request: 1` header; no cross-origin access is enabled. The login throttle is a local IP-window safeguard, not a hardened distributed rate limiter.
 - Reports use UTC calendar dates and present gross sales, refunds recognized on their own dates, and net sales rather than net profit. A late refund can make net sales negative for its return period. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
 - The shared catalog is global, but inventory, sales, receipts, expenses, shifts and branch audit records are filtered by branch. Global administrative audit is separate.
-- Schema v2 automatically migrates the original v1 database under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
-- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. An explicit verified SQLite-to-PostgreSQL import is available for a new schema (alpha.6). Upgrades from older PostgreSQL schemas remain unsupported.
+- Schema v3 automatically migrates v1 and v2 databases under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
+- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. An explicit verified SQLite-to-PostgreSQL import is available for a new schema (alpha.6). Schema v3 adds count documents and adjustment movements; authenticated schema v2 upgrades transactionally on both SQLite and PostgreSQL.
 - No real payment processor, tax engine, payroll, customer data or business-specific credentials.
 
 ## Authorization matrix
@@ -132,6 +133,19 @@ flowchart LR
 | Create supplier | Yes | Yes | No | No |
 | Create products/branches/accounts | Yes | No | No | No |
 | Activate/deactivate accounts; global audit | Yes | No | No | No |
+
+## Physical stock reconciliation (alpha.7)
+
+Open **Stock counts** for a branch. Administrators and managers obtain a consistent snapshot of system quantities and per-product latest movement IDs. Record actual quantities only for the products physically counted; blank is distinct from zero. Add a reason and confirm the document. The server checks every line against the snapshot inside the same writer transaction, catching even offsetting movements that return to the original balance. A stale line rejects the entire operation; reload and physically recount. Each nonzero difference produces a signed `count_adjustment` ledger entry, while unchanged counts preserve evidence without a stock movement. Reusing a branch-scoped reference with identical input returns the original count; changed input conflicts. Every completed count records its actor, timestamp, reason, original and counted quantities, and adjustment lineage. Managers and viewers cannot read other branches; viewers may inspect history only. History is cursor-paged; each count has up to 100 distinct products. Counts are finalized documents, not editable drafts or dual-approval workflows. No physical quantity can be verified independently of the operator.
+
+This release introduces SQLite and PostgreSQL schema v3. Existing v1/v2 SQLite data migrates sequentially under a writer lock; existing PostgreSQL v2 schema upgrades transactionally. Legacy v2 backup bundles are still verifiable and restorable; PostgreSQL import upgrades a private restored copy before row verification. Keep a backup before upgrading. Count history and movement IDs are preserved in v3 snapshots and imports.
+
+| Endpoint (branch-scoped) | Purpose |
+|---|---|
+| GET \`stock-counts/snapshot\` | Current expected quantities and movement IDs |
+| POST \`stock-counts\` | Atomic idempotent reconciliation |
+| GET \`stock-counts\` | Cursor-paged count history |
+| GET \`stock-counts/{id}\` | Full count evidence |
 
 ## Operational report export (alpha.3)
 
@@ -172,7 +186,7 @@ python -m ops.recovery verify --bundle backups/snapshot-001
 python -m ops.recovery restore --bundle backups/snapshot-001 --target recovery/restored.db
 ```
 
-Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts only the current SQLite schema and does not restore PostgreSQL directly; the separate alpha.6 import utility supports SQLite-to-PostgreSQL. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
+Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts schema v2 and v3 SQLite bundles and does not restore PostgreSQL directly; the separate alpha.6 import utility supports SQLite-to-PostgreSQL. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
 
 Seven new tests exercise a recovered authenticated API, inventory parity, WAL consistency, corruption, malformed/foreign schemas, symlinks and no-overwrite behavior. The suite always exercises SQLite recovery, including when CI also runs operations against PostgreSQL.
 
@@ -189,7 +203,7 @@ The first invocation is a real transactional rehearsal: it creates a temporary n
 
 Stop writes to the old app and take a fresh final backup before cutover. Confirm the migration result and inspect the new schema with the application configured to use that schema via the PostgreSQL connection search path. Keep the original SQLite file and recovery bundle; no automatic switch, reverse migration, ongoing replication or native PostgreSQL backup is included. PostgreSQL locale/constraint incompatibilities, unsupported SQLite value types and exhausted identities fail safely rather than being silently normalized. A network failure during commit can leave an uncertain outcome: inspect the schema before retrying.
 
-Three validation tests run locally; three integration tests require the actual PostgreSQL CI service and cover transactional rehearsal/rollback, real imported API use, identity continuation, and refusal to overwrite an existing schema.
+Three validation tests run locally; five integration tests require the actual PostgreSQL CI service and cover transactional rehearsal/rollback, real imported API use, identity continuation, and refusal to overwrite an existing schema.
 
 ## Testing
 

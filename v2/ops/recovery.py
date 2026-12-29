@@ -18,9 +18,10 @@ from .db import LATEST_VERSION
 FORMAT=1
 DATA="operations.db"
 MANIFEST="manifest.json"
-TABLES={"branches","users","sessions","login_limits","products","stock","suppliers",
+TABLES_V2={"branches","users","sessions","login_limits","products","stock","suppliers",
         "shifts","sales","sale_lines","receipts","receipt_lines","expenses","ledger",
         "audit","stock_transfers","transfer_lines","sale_returns","return_lines"}
+TABLES=TABLES_V2 | {"stock_counts","stock_count_lines"}
 MAX_MANIFEST=16384
 
 class RecoveryError(Exception):
@@ -49,17 +50,18 @@ def read_only(path, *, immutable=False):
 
 def check_database(conn, *, sanitized=False):
     version=conn.execute("PRAGMA user_version").fetchone()[0]
-    if version!=LATEST_VERSION:
+    if version not in (2,LATEST_VERSION):
         raise RecoveryError("Unsupported SQLite application schema version.")
     present={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not TABLES.issubset(present):
+    tables=TABLES_V2 if version==2 else TABLES
+    if not tables.issubset(present):
         raise RecoveryError("Database does not contain the complete operations schema.")
     if conn.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
         raise RecoveryError("SQLite integrity check failed.")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise RecoveryError("SQLite foreign key check failed.")
     # Read counts from the same verified snapshot; no names or credentials are exported.
-    counts={table:conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in sorted(TABLES)}
+    counts={table:conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in sorted(tables)}
     if sanitized and (counts["sessions"] or counts["login_limits"]):
         raise RecoveryError("Snapshot contains transient authentication state.")
     return counts
@@ -92,8 +94,9 @@ def backup(source,bundle):
             dest.execute("DELETE FROM login_limits")
             dest.commit()
             counts=check_database(dest,sanitized=True)
+            version=dest.execute("PRAGMA user_version").fetchone()[0]
         sync_file(snapshot)
-        manifest={"format":FORMAT,"application":"Enterprise Manager v2","schema_version":LATEST_VERSION,
+        manifest={"format":FORMAT,"application":"Enterprise Manager v2","schema_version":version,
                   "created_at":datetime.now(timezone.utc).isoformat(),"file":DATA,
                   "bytes":snapshot.stat().st_size,"sha256":file_hash(snapshot),"counts":counts}
         path=bundle/MANIFEST
@@ -119,7 +122,7 @@ def verify(bundle):
         m=json.loads(path.read_text(encoding="utf-8"))
     except (ValueError,UnicodeError) as exc:
         raise RecoveryError("Invalid snapshot manifest.") from exc
-    if not isinstance(m,dict) or m.get("format")!=FORMAT or m.get("application")!="Enterprise Manager v2" or m.get("schema_version")!=LATEST_VERSION or m.get("file")!=DATA:
+    if not isinstance(m,dict) or m.get("format")!=FORMAT or m.get("application")!="Enterprise Manager v2" or m.get("schema_version") not in (2,LATEST_VERSION) or m.get("file")!=DATA:
         raise RecoveryError("Unsupported or incomplete snapshot manifest.")
     if {p.name for p in bundle.iterdir()}!={DATA,MANIFEST}:
         raise RecoveryError("Snapshot directory contains unexpected files.")
@@ -130,6 +133,8 @@ def verify(bundle):
     # standalone image is read. Snapshots are not edited after creation.
     with closing(read_only(snapshot,immutable=True)) as conn:
         counts=check_database(conn,sanitized=True)
+        if conn.execute("PRAGMA user_version").fetchone()[0]!=m["schema_version"]:
+            raise RecoveryError("Snapshot schema version differs from the manifest.")
     if counts!=m.get("counts"):
         raise RecoveryError("Snapshot record counts differ from the manifest.")
     return m

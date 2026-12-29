@@ -71,6 +71,112 @@ class OperationsTests(unittest.TestCase):
     def sale(self,ref="S1",qty=1,method="cash",product=1):
         return {"reference":ref,"method":method,"lines":[{"product_id":product,"quantity":qty}]}
 
+    def count_payload(self,reference="COUNT-1",quantities=None,branch=1):
+        quantities=quantities or {1:3,2:4}
+        snap=self.client.get(f"/api/branches/{branch}/stock-counts/snapshot")
+        self.assertEqual(snap.status_code,200)
+        lines=[{k:p[k] for k in ("product_id","expected_quantity","expected_movement_id")} | {"counted_quantity":quantities[p["product_id"]]}
+               for p in snap.json() if p["product_id"] in quantities]
+        return {"reference":reference,"reason":"Physical cycle count","lines":lines}
+
+    def test_count_atomic_ledger_and_history(self):
+        payload=self.count_payload()
+        response=self.post("stock-counts",payload)
+        self.assertEqual(response.status_code,201,response.text)
+        created=response.json()
+        self.assertEqual([self.stock(1),self.stock(2),self.stock(1,2)],[3,4,9])
+        self.assertEqual([l["delta"] for l in created["lines"]],[-2,2])
+        history=self.client.get(ROOT+"stock-counts").json()["items"]
+        self.assertEqual((history[0]["products"],history[0]["discrepancies"],history[0]["net_units"]),(2,2,0))
+        self.assertEqual(self.client.get(ROOT+"stock-counts/"+str(created["id"])).json()["lines"],created["lines"])
+        with self.db.read() as c:
+            ledger=list(c.execute("SELECT delta,reason,reference_id FROM ledger ORDER BY product_id"))
+            self.assertEqual([(r["delta"],r["reason"],r["reference_id"]) for r in ledger],[(-2,"count_adjustment",created["id"]),(2,"count_adjustment",created["id"])])
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action='stock.reconciled'").fetchone()[0],1)
+
+    def test_count_idempotent_and_changed_payload_conflict(self):
+        body=self.count_payload()
+        first=self.post("stock-counts",body)
+        self.assertEqual(first.status_code,201)
+        body["lines"].reverse()
+        second=self.post("stock-counts",body)
+        self.assertEqual(second.status_code,200)
+        self.assertEqual(second.json()["id"],first.json()["id"])
+        body["reason"]="Different count reason"
+        self.assertEqual(self.post("stock-counts",body).status_code,409)
+        self.assertEqual(self.stock(),3)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM stock_counts").fetchone()[0],1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger").fetchone()[0],2)
+
+    def test_count_stale_movement_and_round_trip_quantity(self):
+        body=self.count_payload()
+        self.shift()
+        self.assertEqual(self.post("sales",self.sale(qty=1)).status_code,201)
+        self.assertEqual(self.post("receipts",{"reference":"BACK","supplier_id":1,"lines":[{"product_id":1,"quantity":1,"cost_cents":100}]}).status_code,201)
+        self.assertEqual(self.stock(),5)
+        self.assertEqual(self.post("stock-counts",body).status_code,409)
+        self.assertEqual(self.stock(2),2)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM stock_counts").fetchone()[0],0)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger").fetchone()[0],2)
+
+    def test_count_concurrent_adjustments_only_one_wins(self):
+        a,b=self.count_payload("COUNT-A",{1:2}),self.count_payload("COUNT-B",{1:1})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(lambda body:self.post("stock-counts",body).status_code,[a,b]))
+        self.assertEqual(sorted(outcomes),[201,409])
+        self.assertIn(self.stock(),(1,2))
+
+    def test_count_zero_unchanged_and_new_branch_stock(self):
+        response=self.post("stock-counts",self.count_payload(quantities={1:0,2:2}))
+        self.assertEqual(response.status_code,201)
+        self.assertEqual(self.stock(1),0)
+        self.assertEqual([r["delta"] for r in response.json()["lines"]],[-5,0])
+        result=self.client.post("/api/branches/2/stock-counts",json=self.count_payload("COUNT-2",{2:7},branch=2))
+        self.assertEqual(result.status_code,201,result.text)
+        self.assertEqual(self.stock(2,2),7)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM stock_count_lines").fetchone()[0],3)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger").fetchone()[0],2)
+
+    def test_count_permission_and_branch_scope(self):
+        body=self.count_payload()
+        cashier=self.login("cashier");viewer=self.login("viewer");manager=self.login("manager")
+        self.assertEqual(cashier.get(ROOT+"stock-counts/snapshot").status_code,403)
+        self.assertEqual(self.post("stock-counts",body,cashier).status_code,403)
+        self.assertEqual(viewer.get("/api/branches/2/stock-counts").status_code,200)
+        self.assertEqual(viewer.get("/api/branches/2/stock-counts/snapshot").status_code,403)
+        self.assertEqual(viewer.get(ROOT+"stock-counts").status_code,403)
+        self.assertEqual(manager.post("/api/branches/2/stock-counts",json=body).status_code,403)
+        r=self.post("stock-counts",body,manager)
+        self.assertEqual(r.status_code,201)
+        self.assertEqual(viewer.get("/api/branches/2/stock-counts/"+str(r.json()["id"])).status_code,404)
+
+    def test_count_validation_and_missing_product_rolls_back(self):
+        body=self.count_payload()
+        for invalid in (True,-1,1.25,"2"):
+            changed={**body,"lines":[{**body["lines"][0],"counted_quantity":invalid}]}
+            self.assertEqual(self.post("stock-counts",changed).status_code,422)
+        self.assertEqual(self.post("stock-counts",{**body,"lines":[body["lines"][0],body["lines"][0]]}).status_code,422)
+        self.assertEqual(self.post("stock-counts",{**body,"lines":[*body["lines"],{"product_id":999,"expected_quantity":0,"expected_movement_id":0,"counted_quantity":1}]}).status_code,404)
+        self.assertEqual(self.stock(),5)
+        self.assertEqual(self.stock(2),2)
+        self.assertEqual(self.client.get(ROOT+"stock-counts").json()["items"],[])
+
+    def test_count_history_cursor_and_no_stock_change(self):
+        for i in range(3):
+            response=self.post("stock-counts",self.count_payload(f"COUNT-{i}",{1:5}))
+            self.assertEqual(response.status_code,201)
+        page=self.client.get(ROOT+"stock-counts?limit=2").json()
+        self.assertEqual(len(page["items"]),2)
+        nxt=self.client.get(ROOT+"stock-counts",params={"before":page["next_before"],"limit":2}).json()
+        self.assertEqual(len(nxt["items"]),1)
+        self.assertIsNone(nxt["next_before"])
+        self.assertEqual(nxt["items"][0]["discrepancies"],0)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger").fetchone()[0],0)
+
     def test_case_insensitive_account_and_sku_conflicts(self):
         visitor=TestClient(self.app,headers=HEADERS)
         self.addCleanup(visitor.close)

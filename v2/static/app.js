@@ -77,8 +77,8 @@ async function countsPage(v){
   setContent('<div class="stack">'+countForm+panel("Count history",'<div id="count-history"></div><button id="more-counts" type="button" hidden>Load older counts</button><div id="count-detail"></div>')+'</div>');
   let records=history.items,before=history.next_before,detailSeq=0;
   function drawHistory(){
-    $("#count-history").innerHTML=table(["Reference","Date","Actor","Reason","Products","Differences","Net units",""],records.map(r=>[
-      esc(r.reference),esc(stamp(r.created_at)),esc(r.username),esc(r.reason),num(r.products),num(r.discrepancies),num(r.net_units),
+    $("#count-history").innerHTML=table(["Count","Date","Actor","Reason","Products","Differences","Net units",""],records.map(r=>[
+      '<span title="'+esc(r.reference)+'">#'+num(r.id)+'</span>',esc(stamp(r.created_at)),esc(r.username),esc(r.reason),num(r.products),num(r.discrepancies),num(r.net_units),
       '<button type="button" data-count-id="'+r.id+'" aria-label="View count '+esc(r.reference)+'">View details</button>']));
     $("#more-counts").hidden=before===null;
     $("#count-history").querySelectorAll("[data-count-id]").forEach(b=>b.onclick=async()=>{

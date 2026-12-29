@@ -24,3 +24,8 @@ progress.track{width:100%;border:0;appearance:none}progress.track::-webkit-progr
 /* Count entry is intentionally blank until an operator records a physical quantity. */
 .count-input{min-width:7rem;width:9rem;max-width:100%}
 #count-detail{margin-top:1rem}
+
+/* Keep count IDs compact; the full reference remains visible in count details. */
+#count-history table td{white-space:normal;overflow-wrap:anywhere}
+#count-history table th{white-space:normal}
+#count-detail h3{overflow-wrap:anywhere}

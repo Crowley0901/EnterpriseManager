@@ -174,8 +174,10 @@ class BrowserTests(unittest.TestCase):
         expect(page.get_by_role("cell",name="Fictional physical count",exact=True)).to_be_visible()
         page.get_by_role("button",name="View count",exact=False).first.click()
         expect(page.locator("#count-detail")).to_contain_text("House coffee")
+        self.assertTrue(page.locator("#count-history .table-wrap").evaluate("(el)=>el.scrollWidth <= el.clientWidth+1"))
         path=os.environ.get("EM_SCREENSHOTS")
         if path:
+            page.evaluate("window.scrollTo(0, 0)")
             page.screenshot(path=str(Path(path)/"stock-counts.png"),full_page=True)
         page.get_by_role("button",name="Inventory",exact=True).click()
         expect(page.get_by_role("row").filter(has_text="House coffee").get_by_role("cell",name="0",exact=True)).to_be_visible()

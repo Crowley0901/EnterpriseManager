@@ -136,6 +136,10 @@ flowchart LR
 
 ## Physical stock reconciliation (alpha.7)
 
+![Physical stock reconciliation and signed adjustment history](docs/screenshots/stock-counts.png)
+
+Capture from [passing Chromium workflows](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52423928240) using fictional records.
+
 Open **Stock counts** for a branch. Administrators and managers obtain a consistent snapshot of system quantities and per-product latest movement IDs. Record actual quantities only for the products physically counted; blank is distinct from zero. Add a reason and confirm the document. The server checks every line against the snapshot inside the same writer transaction, catching even offsetting movements that return to the original balance. A stale line rejects the entire operation; reload and physically recount. Each nonzero difference produces a signed `count_adjustment` ledger entry, while unchanged counts preserve evidence without a stock movement. Reusing a branch-scoped reference with identical input returns the original count; changed input conflicts. Every completed count records its actor, timestamp, reason, original and counted quantities, and adjustment lineage. Managers and viewers cannot read other branches; viewers may inspect history only. History is cursor-paged; each count has up to 100 distinct products. Counts are finalized documents, not editable drafts or dual-approval workflows. No physical quantity can be verified independently of the operator.
 
 This release introduces SQLite and PostgreSQL schema v3. Existing v1/v2 SQLite data migrates sequentially under a writer lock; existing PostgreSQL v2 schema upgrades transactionally. Legacy v2 backup bundles are still verifiable and restorable; PostgreSQL import upgrades a private restored copy before row verification. Keep a backup before upgrading. Count history and movement IDs are preserved in v3 snapshots and imports.

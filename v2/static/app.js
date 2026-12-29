@@ -7,7 +7,7 @@ const monthAgo = () => new Date(Date.now()-29*86400000).toISOString().slice(0,10
 const cents = v => Math.round(Number(v)*100);
 const stamp = v => v ? new Date(v).toLocaleString() : "—";
 const reference = () => globalThis.crypto?.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4)),v=>v.toString(16)).join("-");
-const state={user:null,branch:null,branches:[],page:"overview",inventory:[],cart:[],receipt:[],saleRef:reference(),receiptRef:reference(),transferRef:reference(),returnRef:reference(),expenseRef:reference(),transfer:[],start:monthAgo(),end:today(),load:0};
+const state={user:null,branch:null,branches:[],page:"overview",inventory:[],cart:[],receipt:[],orderLines:[],orderRef:reference(),saleRef:reference(),receiptRef:reference(),transferRef:reference(),returnRef:reference(),expenseRef:reference(),transfer:[],start:monthAgo(),end:today(),load:0};
 function role(...roles){return roles.includes(state.user?.role)}
 function endpoint(s){return "/api/branches/"+state.branch+"/"+s}
 async function api(path,body){
@@ -30,7 +30,7 @@ const methods=[["cash","Cash"],["card","Card"],["transfer","Bank transfer"]];
 const action=(label)=>'<button type="submit" class="primary">'+esc(label)+'</button>';
 function setContent(html){$("#content").innerHTML=html}
 function bindForm(id,handler){const f=$("#"+id);if(!f)return;f.addEventListener("submit",async e=>{e.preventDefault();const btn=f.querySelector('button[type="submit"]');if(btn?.disabled)return;if(btn)btn.disabled=true;$("#branch").disabled=true;$("#nav").querySelectorAll("button").forEach(b=>b.disabled=true);try{await handler(Object.fromEntries(new FormData(f)))}catch(err){flash(err.message,true)}finally{if(btn)btn.disabled=false;$("#branch").disabled=false;$("#nav").querySelectorAll("button").forEach(b=>b.disabled=false)}})}
-function renderNav(){const pages=[["overview","Overview",!role("cashier")],["pos","Point of sale",role("admin","manager","cashier")],["inventory","Inventory",true],["counts","Stock counts",role("admin","manager","viewer")],["receipts","Purchases",role("admin","manager","viewer")],["transfers","Transfers",role("admin","manager","viewer")],["returns","Returns",role("admin","manager")],["cash","Cash register",true],["activity","Activity",true],["admin","Administration",role("admin")]];$("#nav").innerHTML=pages.filter(p=>p[2]).map(([id,name])=>'<button data-page="'+id+'" class="'+(id===state.page?"active":"")+'">'+name+'</button>').join("");$("#nav").querySelectorAll("button").forEach(b=>b.onclick=()=>{state.page=b.dataset.page;render()});$("#page-title").textContent=pages.find(p=>p[0]===state.page)?.[1]||"Workspace"}
+function renderNav(){const pages=[["overview","Overview",!role("cashier")],["pos","Point of sale",role("admin","manager","cashier")],["inventory","Inventory",true],["counts","Stock counts",role("admin","manager","viewer")],["receipts","Purchases",role("admin","manager","viewer")],["orders","Purchase orders",role("admin","manager","viewer")],["transfers","Transfers",role("admin","manager","viewer")],["returns","Returns",role("admin","manager")],["cash","Cash register",true],["activity","Activity",true],["admin","Administration",role("admin")]];$("#nav").innerHTML=pages.filter(p=>p[2]).map(([id,name])=>'<button data-page="'+id+'" class="'+(id===state.page?"active":"")+'">'+name+'</button>').join("");$("#nav").querySelectorAll("button").forEach(b=>b.onclick=()=>{state.page=b.dataset.page;render()});$("#page-title").textContent=pages.find(p=>p[0]===state.page)?.[1]||"Workspace"}
 async function launch(user){state.user=user;state.branches=await api("/api/branches");state.branch=state.branches[0]?.id;state.page=role("cashier")?"pos":"overview";$("#identity").textContent=user.username+" · "+user.role;$("#branch").innerHTML=state.branches.map(b=>'<option value="'+b.id+'">'+esc(b.name)+'</option>').join("");$("#login").hidden=true;$("#workspace").hidden=false;await render()}
 async function render(){const version=++state.load;$("#notice").hidden=true;renderNav();$("#context").textContent=state.branches.find(b=>b.id===state.branch)?.name||"Operations";
   if(!state.branch){setContent('<p>No branches configured. Create one with the administrator API.</p>');return}
@@ -43,6 +43,7 @@ async function render(){const version=++state.load;$("#notice").hidden=true;rend
     else if(state.page==="inventory")inventoryPage();
     else if(state.page==="counts")await countsPage(version);
     else if(state.page==="receipts")await purchases(version);
+    else if(state.page==="orders")await ordersPage(version);
     else if(state.page==="cash")await cash(shift,version);
     else if(state.page==="transfers")await transfers(version);
     else if(state.page==="returns")await returnsPage(version);
@@ -125,10 +126,103 @@ function pos(shift){
 }
 async function purchases(v){const manager=role("admin","manager");const [history,suppliers]=await Promise.all([api(endpoint("activity/receipts")),manager?api("/api/suppliers"):[]]);if(v!==state.load)return;
   function draw(){const total=state.receipt.reduce((s,x)=>s+x.quantity*x.cost_cents,0);
-    setContent('<div class="stack">'+(manager?'<div class="grid two">'+panel("Receive inventory",cartEditor(true))+panel("Supplier invoice",'<form id="receipt" class="form">'+select("supplier","Supplier",suppliers.map(x=>[x.id,x.name]))+'<div class="total-row"><span>Purchase value</span><span>'+money(total)+'</span></div>'+action("Receive stock")+'</form><p class="muted">A receipt increases inventory. It is not a cash payment.</p>')+'</div>'+panel("Add supplier",'<form id="supplier" class="form"><div class="fields">'+input("name","Supplier name")+'<label>Contact (optional)<input name="contact"></label></div>'+action("Save supplier")+'</form>'):"")+panel("Recent purchase receipts",table(["Reference","Supplier","Total","Date"],history.map(x=>[esc(x.reference),esc(x.supplier),money(x.total_cents),esc(stamp(x.created_at))])))+'</div>');
+    setContent('<div class="stack">'+(manager?'<div class="grid two">'+panel("Direct inventory receipt",cartEditor(true))+panel("Supplier invoice",'<form id="receipt" class="form">'+select("supplier","Supplier",suppliers.map(x=>[x.id,x.name]))+'<div class="total-row"><span>Purchase value</span><span>'+money(total)+'</span></div>'+action("Receive stock")+'</form><p class="muted">Use Purchase orders for planned deliveries. A direct receipt increases inventory; it is not a cash payment.</p>')+'</div>'+panel("Add supplier",'<form id="supplier" class="form"><div class="fields">'+input("name","Supplier name")+'<label>Contact (optional)<input name="contact"></label></div>'+action("Save supplier")+'</form>'):"")+panel("Recent purchase receipts",table(["Reference","Supplier","Total","Date"],history.map(x=>[esc(x.reference),esc(x.supplier),money(x.total_cents),esc(stamp(x.created_at))])))+'</div>');
     if(!manager)return;cartWire(true,draw);bindForm("receipt",async d=>{if(!state.receipt.length)throw Error("Add at least one product.");const r=await api(endpoint("receipts"),{reference:state.receiptRef,supplier_id:Number(d.supplier),lines:state.receipt});state.receipt=[];state.receiptRef=reference();await render();flash("Receipt #"+r.id+" saved.")});
     bindForm("supplier",async d=>{await api("/api/suppliers",d);await render();flash("Supplier added.")});
   }draw()
+}
+
+async function ordersPage(v){
+  const manager=role("admin","manager"), base=endpoint("purchase-orders");
+  let status="",cursor=null,selected=null,deliveryRef=reference(),receiptCursor=null,detailVersion=0;
+  const suppliers=manager?await api("/api/suppliers"):[];
+  if(v!==state.load)return;
+  setContent('<div class="stack">'+(manager?panel("New purchase order",'<p class="muted">Commit quantities and agreed unit costs. Stock changes only when a delivery is recorded.</p><div class="grid two"><div><form id="order-item" class="form">'+
+    select("product","Order product",state.inventory.map(p=>[p.id,p.sku+" · "+p.name]))+
+    '<div class="fields">'+input("qty","Ordered quantity","number",'min="1" max="100000" value="1"')+
+    input("cost","Agreed unit cost (USD)","number",'min=".01" max="1000000" step=".01"')+'</div>'+action("Add order item")+'</form><div id="order-lines"></div></div>'+
+    '<form class="form" id="new-order">'+select("supplier","Order supplier",suppliers.map(s=>[s.id,s.name]))+
+    '<label>Order note (optional)<input maxlength="240" name="note"></label><div class="total-row"><span>Ordered value</span><strong id="order-total"></strong></div>'+action("Create purchase order")+'</form></div>'):"")+
+    panel("Purchase order register",'<div class="toolbar"><label>Order status<select id="order-filter" aria-label="Order status"><option value="">All statuses</option><option value="open">Open</option><option value="partial">Partially received</option><option value="received">Received</option><option value="cancelled">Cancelled</option></select></label></div><div id="order-register"></div><button id="older-orders" hidden>Older orders</button> <button id="latest-orders" hidden>Latest orders</button>')+
+    '<div id="order-detail"></div></div>');
+  const names={open:"Open",partial:"Partially received",received:"Received",cancelled:"Cancelled"};
+  const active=()=>v===state.load;
+  function drawLines(){
+    $("#order-lines").innerHTML=table(["Product","Qty","Unit cost","Value",""],state.orderLines.map((l,i)=>{
+      const p=state.inventory.find(x=>x.id===l.product_id);
+      return [esc(p?.name||l.product_id),num(l.quantity),money(l.cost_cents),money(l.quantity*l.cost_cents),'<button class="danger" data-order-remove="'+i+'">Remove</button>'];
+    }));
+    $("#order-total").textContent=money(state.orderLines.reduce((n,l)=>n+l.quantity*l.cost_cents,0));
+    $("#order-lines").querySelectorAll("[data-order-remove]").forEach(b=>b.onclick=()=>{state.orderLines.splice(Number(b.dataset.orderRemove),1);drawLines()});
+  }
+  async function register(reset=false){
+    if(reset)cursor=null;
+    const filters=new URLSearchParams({limit:"15"});
+    if(status)filters.set("status",status);
+    if(cursor)filters.set("before",cursor);
+    const result=await api(base+"?"+filters);
+    if(!active())return;
+    $("#order-register").innerHTML=table(["Order","Supplier","Status","Units received","Ordered","Open commitment",""],result.items.map(o=>[
+      "#"+num(o.id)+" · "+esc(o.reference.slice(0,8)),esc(o.supplier),'<span class="pill">'+esc(names[o.status])+'</span>',num(o.received_units)+" / "+num(o.ordered_units),money(o.ordered_cents),money(o.open_commitment_cents),'<button data-view-order="'+o.id+'" aria-label="View order '+o.id+'">View</button>'
+    ]));
+    $("#older-orders").hidden=!result.next_before;$("#older-orders").onclick=()=>{cursor=result.next_before;register().catch(e=>flash(e.message,true))};
+    $("#latest-orders").hidden=!cursor;$("#latest-orders").onclick=()=>register(true).catch(e=>flash(e.message,true));
+    $("#order-register").querySelectorAll("[data-view-order]").forEach(b=>b.onclick=()=>showOrder(Number(b.dataset.viewOrder),true).catch(e=>flash(e.message,true)));
+  }
+  async function showOrder(id,change=false){
+    if(change||selected!==id){selected=id;deliveryRef=reference();receiptCursor=null;}
+    const token=++detailVersion;
+    const o=await api(base+"/"+id);
+    if(!active()||token!==detailVersion)return;
+    const deliver=manager&&["open","partial"].includes(o.status);
+    let details='<div class="toolbar"><span class="pill">'+esc(names[o.status])+'</span><strong>'+esc(o.supplier)+'</strong><small>'+esc(stamp(o.created_at))+' · '+esc(o.username)+'</small></div><p class="muted">Reference: '+esc(o.reference)+(o.note?" · "+esc(o.note):"")+'</p>'+
+      '<div class="grid metrics">'+metric("Ordered value",money(o.ordered_cents))+metric("Received value",money(o.received_cents))+metric("Open commitment",money(o.open_commitment_cents))+metric("Receipts",o.receipt_count)+'</div>'+
+      table(["Product","Agreed cost","Ordered","Received","Unreceived"],o.lines.map(l=>[esc(l.sku+" · "+l.name),money(l.cost_cents),num(l.ordered_quantity),num(l.received_quantity),num(l.unreceived_quantity)]));
+    if(o.cancelled_at)details+='<p class="muted">Remaining commitment cancelled by '+esc(o.cancelled_by)+' · '+esc(stamp(o.cancelled_at))+' · '+esc(o.cancel_reason)+'. Received stock and receipts remain intact.</p>';
+    if(deliver)details+='<div class="grid two"><form id="order-delivery" class="form"><h3>Receive against order</h3><p class="muted">Use zero for items not delivered. Supplier and unit costs come from the order.</p>'+
+      o.lines.filter(l=>l.remaining_quantity>0).map(l=>'<label>Delivery quantity for '+esc(l.name)+' (max '+num(l.remaining_quantity)+')<input aria-label="Delivery quantity for '+esc(l.name)+'" name="qty-'+l.product_id+'" type="number" min="0" max="'+l.remaining_quantity+'" step="1" value="0" required></label>').join("")+
+      action("Record delivery")+'</form><form id="order-cancel" class="form"><h3>Cancel unreceived balance</h3><p class="muted">Does not reverse any received stock, expense or receipt.</p>'+input("reason","Cancellation reason","text",'minlength="4" maxlength="240"')+action("Cancel remaining order")+'</form></div>';
+    details+='<h3>Linked receipts</h3><div id="linked-receipts"></div><button id="older-receipts" hidden>Older receipts</button> <button id="latest-receipts" hidden>Latest receipts</button>';
+    $("#order-detail").innerHTML=panel("Purchase order #"+o.id,details);
+    async function loadReceipts(reset=false){
+      if(reset)receiptCursor=null;
+      const q=new URLSearchParams({limit:"10"});if(receiptCursor)q.set("before",receiptCursor);
+      const data=await api(base+"/"+id+"/receipts?"+q);
+      if(!active()||token!==detailVersion)return;
+      $("#linked-receipts").innerHTML=data.items.length?data.items.map(r=>'<details><summary>Receipt #'+num(r.id)+' · '+money(r.total_cents)+' · '+esc(stamp(r.created_at))+'</summary><p class="muted">'+esc(r.reference)+' · '+esc(r.username)+'</p>'+table(["Product","Delivered","Unit cost"],r.lines.map(l=>[esc(l.name),num(l.quantity),money(l.cost_cents)]))+'</details>').join(""):'<p class="empty">No deliveries recorded.</p>';
+      $("#older-receipts").hidden=!data.next_before;$("#older-receipts").onclick=()=>{receiptCursor=data.next_before;loadReceipts().catch(e=>flash(e.message,true))};
+      $("#latest-receipts").hidden=!receiptCursor;$("#latest-receipts").onclick=()=>loadReceipts(true).catch(e=>flash(e.message,true));
+    }
+    bindForm("order-delivery",async d=>{
+      const lines=o.lines.filter(l=>Number(d["qty-"+l.product_id])>0).map(l=>({product_id:l.product_id,quantity:Number(d["qty-"+l.product_id])}));
+      if(!lines.length)throw Error("Enter at least one delivered quantity.");
+      const result=await api(base+"/"+id+"/deliveries",{reference:deliveryRef,lines});
+      deliveryRef=reference();receiptCursor=null;await register(true);await showOrder(id);flash("Delivery recorded · receipt #"+result.receipt.id);
+    });
+    bindForm("order-cancel",async d=>{
+      if(!confirm("Cancel the remaining ordered quantities? Prior receipts remain unchanged."))return;
+      await api(base+"/"+id+"/cancel",d);await register(true);await showOrder(id);flash("Remaining order cancelled.");
+    });
+    await loadReceipts(true);
+  }
+  if(manager){
+    drawLines();
+    bindForm("order-item",async d=>{
+      const product_id=Number(d.product),quantity=Number(d.qty),cost_cents=cents(d.cost);
+      if(!state.inventory.some(p=>p.id===product_id))throw Error("Create a product first.");
+      if(state.orderLines.some(l=>l.product_id===product_id))throw Error("Remove the existing line before changing its quantity or cost.");
+      if(state.orderLines.length>=100)throw Error("An order can contain at most 100 product lines.");
+      state.orderLines.push({product_id,quantity,cost_cents});drawLines();
+    });
+    bindForm("new-order",async d=>{
+      if(!state.orderLines.length)throw Error("Add at least one order item.");
+      const o=await api(base,{reference:state.orderRef,supplier_id:Number(d.supplier),note:d.note,lines:state.orderLines});
+      state.orderLines=[];state.orderRef=reference();$("#new-order").reset();drawLines();
+      status="";$("#order-filter").value="";await register(true);await showOrder(o.id,true);flash("Purchase order #"+o.id+" created.");
+    });
+  }
+  $("#order-filter").onchange=()=>{status=$("#order-filter").value;register(true).catch(e=>flash(e.message,true))};
+  await register(true);
 }
 
 async function transfers(v){
@@ -211,6 +305,6 @@ async function admin(v){const [users,globalAudit]=await Promise.all([api("/api/u
  bindForm("account",async d=>{await api("/api/users",{username:d.username,password:d.password,role:d.role,branch_id:d.role==="admin"?null:Number(d.branch)});await render();flash("User created.")})
 }
 $("#login-form").addEventListener("submit",async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));const btn=e.target.querySelector("button");btn.disabled=true;try{await launch(await api("/api/auth/login",data))}catch(err){$("#login-error").textContent=err.message}finally{btn.disabled=false}});
-$("#logout").onclick=async()=>{try{await api("/api/auth/logout",{});state.user=null;state.load++;state.cart=[];state.receipt=[];state.transfer=[];state.saleRef=reference();state.receiptRef=reference();state.transferRef=reference();state.returnRef=reference();state.expenseRef=reference();showLogin()}catch(e){flash(e.message,true)}};
-$("#branch").onchange=()=>{state.branch=Number($("#branch").value);state.cart=[];state.receipt=[];state.transfer=[];state.saleRef=reference();state.receiptRef=reference();state.transferRef=reference();state.returnRef=reference();state.expenseRef=reference();render()};
+$("#logout").onclick=async()=>{try{await api("/api/auth/logout",{});state.user=null;state.load++;state.cart=[];state.receipt=[];state.orderLines=[];state.orderRef=reference();state.transfer=[];state.saleRef=reference();state.receiptRef=reference();state.transferRef=reference();state.returnRef=reference();state.expenseRef=reference();showLogin()}catch(e){flash(e.message,true)}};
+$("#branch").onchange=()=>{state.branch=Number($("#branch").value);state.cart=[];state.receipt=[];state.orderLines=[];state.orderRef=reference();state.transfer=[];state.saleRef=reference();state.receiptRef=reference();state.transferRef=reference();state.returnRef=reference();state.expenseRef=reference();render()};
 api("/api/me").then(launch).catch(showLogin);

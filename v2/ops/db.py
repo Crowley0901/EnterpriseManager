@@ -8,7 +8,9 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATION_2 = Path(__file__).with_name("migrations") / "002_operations.sql"
 MIGRATION_3 = Path(__file__).with_name("migrations") / "003_stock_counts.sql"
 PG_MIGRATION_3 = Path(__file__).with_name("migrations") / "003_stock_counts_postgres.sql"
-LATEST_VERSION = 3
+MIGRATION_4 = Path(__file__).with_name("migrations") / "004_purchase_orders.sql"
+PG_MIGRATION_4 = Path(__file__).with_name("migrations") / "004_purchase_orders_postgres.sql"
+LATEST_VERSION = 4
 PG_SCHEMA = Path(__file__).with_name("postgres_schema.sql")
 
 class IntegrityConflict(Exception):
@@ -65,6 +67,9 @@ class Database:
                 version = 2
             if version == 2:
                 apply_script(conn, MIGRATION_3)
+                version = 3
+            if version == 3:
+                apply_script(conn, MIGRATION_4)
             if conn.execute("PRAGMA user_version").fetchone()[0] != LATEST_VERSION:
                 raise RuntimeError("Migration version mismatch")
             if conn.execute("PRAGMA foreign_key_check").fetchone():
@@ -91,11 +96,18 @@ class Database:
             if row is None:
                 apply_script(conn, PG_SCHEMA)
                 conn.execute("INSERT INTO em_schema_version VALUES(1,?)", (LATEST_VERSION,))
-            elif row["version"] == 2:
-                apply_script(conn, PG_MIGRATION_3)
-                conn.execute("UPDATE em_schema_version SET version=3 WHERE singleton=1")
-            elif row["version"] != LATEST_VERSION:
-                raise RuntimeError(f"Unsupported PostgreSQL schema version: {row['version']}")
+            else:
+                version = row["version"]
+                if version == 2:
+                    apply_script(conn, PG_MIGRATION_3)
+                    version = 3
+                if version == 3:
+                    apply_script(conn, PG_MIGRATION_4)
+                    version = 4
+                if version != LATEST_VERSION:
+                    raise RuntimeError(f"Unsupported PostgreSQL schema version: {version}")
+                if version != row["version"]:
+                    conn.execute("UPDATE em_schema_version SET version=? WHERE singleton=1", (version,))
 
     @contextmanager
     def read(self):

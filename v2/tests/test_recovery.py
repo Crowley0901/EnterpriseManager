@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
 from ops.api import create_app,COOKIE
-from ops.db import Database,SCHEMA,MIGRATION_2,apply_script,LATEST_VERSION
+from ops.db import Database,SCHEMA,MIGRATION_2,MIGRATION_3,apply_script,LATEST_VERSION
 from ops.security import hash_password, issue_session
 from ops.seed import bootstrap
 from ops.recovery import backup,verify,restore,RecoveryError,DATA,MANIFEST
@@ -95,6 +95,50 @@ class SQLiteRecoveryTests(unittest.TestCase):
         with Database(self.target).read() as c:
             self.assertEqual(c.execute("SELECT counted_quantity FROM stock_count_lines WHERE count_id=?",(ident,)).fetchone()[0],line["counted_quantity"])
             self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger WHERE reason='count_adjustment'").fetchone()[0],1)
+
+    def test_purchase_order_receipts_survive_recovery(self):
+        client=TestClient(create_app(str(self.source)),headers=HEADERS);self.addCleanup(client.close)
+        self.assertEqual(client.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
+        root="/api/branches/1/purchase-orders"
+        order=client.post(root,json={"reference":"PO-RECOVERY","supplier_id":1,"lines":[{"product_id":1,"quantity":6,"cost_cents":150}]})
+        self.assertEqual(order.status_code,201,order.text)
+        ident=order.json()["id"]
+        received=client.post(root+f"/{ident}/deliveries",json={"reference":"DEL-RECOVERY","lines":[{"product_id":1,"quantity":2}]})
+        self.assertEqual(received.status_code,201,received.text)
+        before=client.get(root+f"/{ident}").json()
+        before_receipts=client.get(root+f"/{ident}/receipts").json()
+        manifest=backup(self.source,self.bundle)
+        self.assertEqual([manifest["counts"][t] for t in ("purchase_orders","purchase_order_lines","purchase_order_receipts")],[1,1,1])
+        restore(self.bundle,self.target)
+        restored=TestClient(create_app(str(self.target)),headers=HEADERS);self.addCleanup(restored.close)
+        self.assertEqual(restored.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
+        self.assertEqual(restored.get(root+f"/{ident}").json(),before)
+        self.assertEqual(restored.get(root+f"/{ident}/receipts").json(),before_receipts)
+        self.assertEqual(restored.post(root+f"/{ident}/deliveries",json={"reference":"DEL-RECOVERY","lines":[{"product_id":1,"quantity":2}]}).status_code,200)
+
+    def test_legacy_v3_snapshot_retains_counts_after_v4_upgrade(self):
+        source=self.root/"legacy3.db";db=Database(source)
+        conn=db.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for script in (SCHEMA,MIGRATION_2,MIGRATION_3):apply_script(conn,script)
+            conn.execute("INSERT INTO branches VALUES(1,'Prior')")
+            conn.execute("INSERT INTO users VALUES(1,'prior','test-only','admin',NULL,1)")
+            conn.execute("INSERT INTO products VALUES(1,'OLD','Prior product',100,1)")
+            conn.execute("INSERT INTO stock_counts VALUES(7,1,1,'PREVIOUS','hash','Prior count','2026-01-01')")
+            conn.execute("INSERT INTO stock_count_lines VALUES(7,1,3,2,0)")
+            conn.commit()
+        finally:conn.close()
+        manifest=backup(source,self.bundle)
+        self.assertEqual(manifest["schema_version"],3)
+        self.assertEqual(manifest["counts"]["stock_counts"],1)
+        self.assertNotIn("purchase_orders",manifest["counts"])
+        restore(self.bundle,self.target);upgraded=Database(self.target);upgraded.init();upgraded.init()
+        with upgraded.read() as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],4)
+            self.assertEqual(conn.execute("SELECT counted_quantity FROM stock_count_lines WHERE count_id=7").fetchone()[0],2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM purchase_orders").fetchone()[0],0)
+        self.assertEqual(verify(self.bundle),manifest)
 
     def test_online_backup_includes_committed_wal_state(self):
         conn=self.db.connect();self.addCleanup(conn.close)

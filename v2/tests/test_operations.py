@@ -79,6 +79,157 @@ class OperationsTests(unittest.TestCase):
                for p in snap.json() if p["product_id"] in quantities]
         return {"reference":reference,"reason":"Physical cycle count","lines":lines}
 
+    def order_payload(self, reference="PO-1", lines=None):
+        return {"reference":reference,"supplier_id":1,"note":"Restock sample",
+                "lines":lines or [{"product_id":1,"quantity":4,"cost_cents":225},{"product_id":2,"quantity":3,"cost_cents":110}]}
+
+    def make_order(self,reference="PO-1",client=None):
+        r=self.post("purchase-orders",self.order_payload(reference),client)
+        self.assertEqual(r.status_code,201,r.text)
+        return r.json()
+
+    def delivery(self,ident,reference="DEL-1",lines=None,client=None):
+        return self.post(f"purchase-orders/{ident}/deliveries",
+            {"reference":reference,"lines":lines or [{"product_id":1,"quantity":2}]},client)
+
+    def test_purchase_order_commitment_and_partial_receipt_reconcile(self):
+        self.shift()
+        original_shift=self.client.get(ROOT+"shift").json()
+        order=self.make_order()
+        ident=order["id"]
+        self.assertEqual((order["status"],order["ordered_cents"],order["open_commitment_cents"],order["received_cents"]),("open",1230,1230,0))
+        self.assertEqual((self.stock(1),self.stock(2)),(5,2))
+        first=self.delivery(ident)
+        self.assertEqual(first.status_code,201,first.text)
+        part=first.json()
+        self.assertEqual((part["order"]["status"],part["order"]["received_units"],part["order"]["received_cents"],part["order"]["open_commitment_cents"]),("partial",2,450,780))
+        self.assertEqual(part["receipt"]["total_cents"],450)
+        second=self.delivery(ident,"DEL-2",[{"product_id":2,"quantity":3},{"product_id":1,"quantity":2}])
+        self.assertEqual(second.status_code,201,second.text)
+        complete=second.json()["order"]
+        self.assertEqual((complete["status"],complete["received_units"],complete["received_cents"],complete["open_commitment_cents"]),("received",7,1230,0))
+        self.assertEqual((self.stock(1),self.stock(2),self.stock(1,2)),(9,5,9))
+        self.assertEqual(self.client.get(ROOT+"shift").json(),original_shift)
+        day=__import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat()
+        report=self.client.get(ROOT+"report",params={"start":day,"end":day}).json()
+        self.assertEqual(report["receipts_cents"],1230)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT SUM(delta) FROM ledger WHERE reason='receipt'").fetchone()[0],7)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM purchase_order_receipts").fetchone()[0],2)
+
+    def test_purchase_order_replay_and_cross_workflow_reference_collision(self):
+        body=self.order_payload()
+        ident=self.make_order()["id"]
+        body["lines"].reverse()
+        result=self.post("purchase-orders",body)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()["id"],ident)
+        body["note"]="Changed"
+        self.assertEqual(self.post("purchase-orders",body).status_code,409)
+        all_lines=[{"product_id":1,"quantity":4},{"product_id":2,"quantity":3}]
+        first=self.delivery(ident,"DEL",all_lines)
+        self.assertEqual(first.status_code,201)
+        replay=self.delivery(ident,"DEL",all_lines[::-1])
+        self.assertEqual(replay.status_code,200)
+        self.assertEqual(first.json()["receipt"]["id"],replay.json()["receipt"]["id"])
+        self.assertEqual(self.delivery(ident,"DEL",[{"product_id":1,"quantity":1}]).status_code,409)
+        second=self.make_order("PO-2")["id"]
+        self.assertEqual(self.delivery(second,"DEL",all_lines).status_code,409)
+        self.assertEqual(self.post("receipts",{"reference":"DEL","supplier_id":1,"lines":self.order_payload()["lines"]}).status_code,409)
+        self.assertEqual((self.stock(1),self.stock(2)),(9,5))
+        direct={"reference":"DIRECT","supplier_id":1,"lines":[{"product_id":1,"quantity":2,"cost_cents":225}]}
+        self.assertEqual(self.post("receipts",direct).status_code,201)
+        self.assertEqual(self.delivery(second,"DIRECT").status_code,409)
+        self.assertEqual(self.client.get(ROOT+f"purchase-orders/{second}").json()["received_units"],0)
+
+    def test_purchase_order_rejects_overdelivery_and_unknown_items_atomically(self):
+        ident=self.make_order()["id"]
+        self.assertEqual(self.delivery(ident,"TOO-MANY",[{"product_id":2,"quantity":1},{"product_id":1,"quantity":5}]).status_code,409)
+        self.assertEqual(self.delivery(ident,"UNKNOWN",[{"product_id":1,"quantity":1},{"product_id":999,"quantity":1}]).status_code,409)
+        self.assertEqual(self.delivery(ident,"DUP",[{"product_id":1,"quantity":1},{"product_id":1,"quantity":1}]).status_code,422)
+        bad=self.order_payload("BAD");bad["supplier_id"]=999
+        self.assertEqual(self.post("purchase-orders",bad).status_code,404)
+        bad=self.order_payload("BAD", [{"product_id":999,"quantity":1,"cost_cents":100}])
+        self.assertEqual(self.post("purchase-orders",bad).status_code,404)
+        bad=self.order_payload("BAD");bad["lines"][0]["quantity"]=True
+        self.assertEqual(self.post("purchase-orders",bad).status_code,422)
+        self.assertEqual((self.stock(1),self.stock(2)),(5,2))
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM receipts").fetchone()[0],0)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM purchase_orders").fetchone()[0],1)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM ledger").fetchone()[0],0)
+
+    def test_purchase_order_cancellation_preserves_received_stock_and_evidence(self):
+        ident=self.make_order()["id"]
+        self.assertEqual(self.delivery(ident).status_code,201)
+        path=f"purchase-orders/{ident}/cancel"
+        reason={"reason":"Supplier cannot complete order"}
+        r=self.post(path,reason)
+        self.assertEqual(r.status_code,200)
+        order=r.json()
+        self.assertEqual((order["status"],order["received_cents"],order["unreceived_units"],order["open_commitment_cents"]),("cancelled",450,5,0))
+        self.assertTrue(all(l["remaining_quantity"]==0 for l in order["lines"]))
+        self.assertEqual(order["cancelled_by"],"admin")
+        self.assertTrue(self.post(path,reason).json()["replayed"])
+        self.assertEqual(self.post(path,{"reason":"Different reason"}).status_code,409)
+        self.assertEqual(self.delivery(ident,"DEL-2").status_code,409)
+        self.assertEqual(self.delivery(ident).status_code,200)
+        self.assertEqual((self.stock(1),self.stock(2)),(7,2))
+        second=self.make_order("DONE")["id"]
+        self.assertEqual(self.delivery(second,"DONE-DEL",[{"product_id":1,"quantity":4},{"product_id":2,"quantity":3}]).status_code,201)
+        self.assertEqual(self.post(f"purchase-orders/{second}/cancel",reason).status_code,409)
+        with self.db.read() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action='purchase_order.cancelled'").fetchone()[0],1)
+
+    def test_purchase_order_scope_and_roles(self):
+        manager=self.login("manager");cashier=self.login("cashier");viewer=self.login("viewer")
+        ident=self.make_order(client=manager)["id"]
+        self.assertEqual(manager.get(ROOT+f"purchase-orders/{ident}").status_code,200)
+        self.assertEqual(cashier.get(ROOT+"purchase-orders").status_code,403)
+        self.assertEqual(self.post("purchase-orders",self.order_payload("CASHIER"),cashier).status_code,403)
+        self.assertEqual(self.delivery(ident,client=cashier).status_code,403)
+        self.assertEqual(viewer.get(ROOT+f"purchase-orders/{ident}").status_code,403)
+        other="/api/branches/2/purchase-orders"
+        o=self.client.post(other,json=self.order_payload()).json()
+        self.assertEqual(viewer.get(other+f"/{o['id']}").status_code,200)
+        self.assertEqual(viewer.post(other+f"/{o['id']}/cancel",json={"reason":"Not authorized"}).status_code,403)
+        self.assertEqual(viewer.post(other+f"/{o['id']}/deliveries",json={"reference":"X","lines":[{"product_id":1,"quantity":1}]}).status_code,403)
+        self.assertEqual(self.client.get(other+f"/{ident}").status_code,404)
+        self.assertEqual(self.client.get(other+f"/{ident}/receipts").status_code,404)
+        self.assertEqual(manager.get(other).status_code,403)
+        self.assertEqual(TestClient(self.app).get(ROOT+"purchase-orders").status_code,401)
+
+    def test_purchase_order_pagination_and_receipt_line_trace(self):
+        one_id=self.make_order("FIRST")["id"];two=self.make_order("SECOND")["id"];three=self.make_order("THIRD")["id"]
+        r=self.client.get(ROOT+"purchase-orders",params={"limit":2}).json()
+        self.assertEqual([o["id"] for o in r["items"]],[three,two])
+        self.assertEqual([o["id"] for o in self.client.get(ROOT+"purchase-orders",params={"before":r["next_before"]}).json()["items"]],[one_id])
+        self.assertEqual(self.delivery(two,"ONE",[{"product_id":1,"quantity":1}]).status_code,201)
+        self.assertEqual(self.delivery(two,"TWO",[{"product_id":1,"quantity":1}]).status_code,201)
+        filtered=self.client.get(ROOT+"purchase-orders",params={"status":"partial"}).json()
+        self.assertEqual([o["id"] for o in filtered["items"]],[two])
+        path=ROOT+f"purchase-orders/{two}/receipts"
+        first=self.client.get(path,params={"limit":1}).json()
+        self.assertEqual(first["items"][0]["reference"],"TWO")
+        self.assertEqual(first["items"][0]["lines"][0]["cost_cents"],225)
+        previous=self.client.get(path,params={"before":first["next_before"]}).json()["items"]
+        self.assertEqual(previous[0]["reference"],"ONE")
+        self.assertEqual(previous[0]["lines"][0]["quantity"],1)
+
+    def test_purchase_order_concurrent_delivery_never_exceeds_remaining(self):
+        ident=self.make_order()["id"]
+        # Two separately authenticated clients race for the same remaining stock commitment.
+        a,b=self.login("admin"),self.login("manager")
+        def deliver(pair):
+            client,ref=pair
+            return self.delivery(ident,ref,[{"product_id":1,"quantity":3}],client).status_code
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(deliver,[(a,"RACE-A"),(b,"RACE-B")]))
+        self.assertEqual(sorted(results),[201,409])
+        self.assertEqual(self.stock(),8)
+        order=self.client.get(ROOT+f"purchase-orders/{ident}").json()
+        self.assertEqual((order["received_units"],order["received_cents"],order["receipt_count"]),(3,675,1))
+
     def test_count_atomic_ledger_and_history(self):
         payload=self.count_payload()
         response=self.post("stock-counts",payload)

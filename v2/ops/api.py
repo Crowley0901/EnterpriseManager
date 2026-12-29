@@ -2,6 +2,7 @@
 import os
 import secrets
 import time
+from typing import Literal
 from datetime import date
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import models as m, service as s, security as sec, counting
+from . import models as m, service as s, security as sec, counting, purchasing
 from .db import Database, IntegrityConflict, one, rows
 from .reporting import report_csv
 
@@ -21,7 +22,7 @@ def create_app(db_path=None, secure_cookie=None):
     db = Database(db_path or os.environ.get("EM_DB", "data/operations.db"))
     db.init()
     secure = secure_cookie if secure_cookie is not None else os.environ.get("EM_SECURE_COOKIE","0") == "1"
-    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.7")
+    app = FastAPI(title="Enterprise Manager Operations API",version="2.0.0-alpha.8")
     # Random dummy hash keeps unknown-account and wrong-password verification comparable.
     dummy_hash = sec.hash_password(secrets.token_urlsafe(24))
 
@@ -269,6 +270,55 @@ def create_app(db_path=None, secure_cookie=None):
         with db.write() as conn:
             scope(conn,branch,user)
             return s.record_receipt(conn,branch,user,body)
+
+    def purchasing_actor(conn,branch,request,write=False):
+        user=sec.current_user(conn,request.cookies.get(COOKIE))
+        if not user: raise HTTPException(401,"Sign in to continue.")
+        allow(user,*("admin","manager") if write else ("admin","manager","viewer"))
+        scope(conn,branch,user)
+        return user
+
+    @app.get("/api/branches/{branch}/purchase-orders")
+    def order_history(branch:int,request:Request,before:int|None=Query(None,gt=0,le=2**63-1),
+                      limit:int=Query(25,ge=1,le=100),status:Literal["open","partial","received","cancelled"]|None=None):
+        with db.read() as conn:
+            purchasing_actor(conn,branch,request)
+            return purchasing.history(conn,branch,before,limit,status)
+
+    @app.post("/api/branches/{branch}/purchase-orders",status_code=201)
+    def create_order(branch:int,body:m.PurchaseOrder,request:Request,response:Response):
+        with db.write() as conn:
+            user=purchasing_actor(conn,branch,request,write=True)
+            result=purchasing.create(conn,branch,user,body)
+            if result["replayed"]: response.status_code=200
+            return result
+
+    @app.get("/api/branches/{branch}/purchase-orders/{ident}")
+    def order_detail(branch:int,request:Request,ident:int=ApiPath(gt=0,le=2**63-1)):
+        with db.read() as conn:
+            purchasing_actor(conn,branch,request)
+            return purchasing.details(conn,branch,ident)
+
+    @app.get("/api/branches/{branch}/purchase-orders/{ident}/receipts")
+    def order_receipts(branch:int,request:Request,ident:int=ApiPath(gt=0,le=2**63-1),
+                       before:int|None=Query(None,gt=0,le=2**63-1),limit:int=Query(25,ge=1,le=100)):
+        with db.read() as conn:
+            purchasing_actor(conn,branch,request)
+            return purchasing.receipt_history(conn,branch,ident,before,limit)
+
+    @app.post("/api/branches/{branch}/purchase-orders/{ident}/deliveries",status_code=201)
+    def order_delivery(branch:int,body:m.OrderDelivery,request:Request,response:Response,ident:int=ApiPath(gt=0,le=2**63-1)):
+        with db.write() as conn:
+            user=purchasing_actor(conn,branch,request,write=True)
+            result=purchasing.deliver(conn,branch,user,ident,body)
+            if result["replayed"]: response.status_code=200
+            return result
+
+    @app.post("/api/branches/{branch}/purchase-orders/{ident}/cancel")
+    def cancel_order(branch:int,body:m.OrderCancellation,request:Request,ident:int=ApiPath(gt=0,le=2**63-1)):
+        with db.write() as conn:
+            user=purchasing_actor(conn,branch,request,write=True)
+            return purchasing.cancel(conn,branch,user,ident,body)
 
     @app.post("/api/branches/{branch}/expenses",status_code=201)
     def expense(branch:int,body:m.Expense,user=Depends(actor)):

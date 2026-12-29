@@ -97,9 +97,12 @@ def record_sale(conn, branch, user, body):
     audit(conn,user,"sale.recorded",{"sale_id":ident,"total_cents":total},branch)
     return {"id":ident,"reference":body.reference,"total_cents":total,"replayed":False}
 
-def record_receipt(conn, branch, user, body):
+def record_receipt(conn, branch, user, body, *, order_id=None):
     existing = replay(conn,"receipts",branch,body)
     if existing:
+        link=one(conn,"SELECT order_id FROM purchase_order_receipts WHERE receipt_id=?", (existing["id"],))
+        if (link["order_id"] if link else None) != order_id:
+            raise Conflict("This receipt reference belongs to a different purchasing workflow.")
         return existing
     if not one(conn,"SELECT id FROM suppliers WHERE id=?",(body.supplier_id,)):
         raise NotFound("Supplier does not exist.")

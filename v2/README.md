@@ -1,6 +1,6 @@
 # Enterprise Manager 2.0 — Operations Platform
 
-**Status:** alpha.7 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
+**Status:** alpha.8 under active development. The existing deployed v1 demo remains on the main branch; this independent v2 application is intended for local review.
 
 A branch-aware operations workspace for small businesses, inspired by Anthony Solano's hands-on restaurant administration experience. This portfolio project uses fictional data. This version moves beyond a shared demo role selector: it models actual users, authorization, transactions, multi-line documents, and a cash reconciliation workflow.
 
@@ -14,11 +14,33 @@ A branch-aware operations workspace for small businesses, inspired by Anthony So
 - **Expense retries:** a branch-scoped reference prevents a second expense from the same request; a changed payload conflicts.
 
 - **Point of sale:** server-controlled prices, multi-product sales, payment-method recording, idempotent sale references and transaction-safe inventory deductions.
-- **Inventory and purchasing:** separate stock balances per branch, shared catalog and supplier directory, multi-line purchase receipts, low-stock alerts and movement history.
+- **Inventory and purchasing:** separate stock balances per branch, shared catalog and supplier directory, multi-line purchase receipts, low-stock alerts and movement history. Purchase commitments, partial deliveries at agreed prices, cancellation of unreceived balances and linked receipt evidence.
 - **Cash register:** one open shift per branch, opening float, cash sales, cash expenses, expected cash, counted cash and signed variance; cash refunds subtract from expected cash, card and bank transfer do not change till cash.
 - **Administration:** administrator, manager, cashier and viewer roles; branch-scoped access; account provisioning and deactivation; revocable, expiring, database-backed sessions. Passwords hashed using PBKDF2-SHA256 (600,000 iterations).
 - **Reporting:** date-filtered gross sales, returns, net sales and payment breakdowns, expenses and purchase value; daily net sales includes return-only days, and branch-scoped CSV export supports spreadsheet analysis. Audit records identify users and operations. Values are operational indicators, not profit or formal accounting statements.
 - **Frontend:** responsive same-origin browser workspace with no external assets, library downloads or API keys.
+
+## Purchase order workflow (alpha.8)
+
+A purchase order establishes a branch-scoped commitment to a supplier. It records agreed integer-cent unit costs and ordered quantities, but **does not move stock or record a payment**. The separate direct receipt workflow remains available for unplanned stock arrivals.
+
+1. An administrator or branch manager creates a multi-product order. An identical order reference retries safely; a changed payload conflicts.
+2. Record one or more partial deliveries. Products must belong to the order, and the server derives supplier and costs from the order. New deliveries cannot exceed unreceived units.
+3. Each successful delivery atomically creates a normal purchase receipt, its lines, inventory movement, audit entries and an order-to-receipt link in the same writer transaction.
+4. The status derives from linked receipt quantities (open, partial, received), or a recorded cancellation. Cancelling releases only the outstanding commitment; received inventory and receipt history are unchanged.
+5. Review the branch-scoped register, status filters, cursor pagination, line-level receipts and ordered / received / open-commitment values. Viewers may read; cashiers have no purchase-order access.
+
+The receipt reference is unique per branch across direct and ordered receipts. Exact delivery retries return the same receipt even after completion or cancellation. A reused reference associated with another order or direct receipt conflicts. No payment, supplier communication, invoice matching, taxes, supplier returns, accounts payable or formal accounting is implemented. Purchase receipts continue to feed the existing operational report and CSV contract; unreceived order value is not reported as received purchase value.
+
+The schema v4 migration creates three new tables without rewriting historic inventory, receipt, or stock-count rows. SQLite snapshots support v2, v3 and v4, and checked PostgreSQL import verifies every order, line and receipt link. The same business-operation tests are intended to run against both engines; this alpha remains local development, not a production purchasing system.
+
+| API (branch-scoped) | Purpose |
+|---|---|
+| `GET/POST /purchase-orders` | Paginated register / issue order |
+| `GET /purchase-orders/{id}` | Quantities, commitments and status |
+| `GET /purchase-orders/{id}/receipts` | Paginated linked receipts and lines |
+| `POST /purchase-orders/{id}/deliveries` | Atomically receive partial or complete delivery |
+| `POST /purchase-orders/{id}/cancel` | Cancel only outstanding quantities |
 
 ## Screenshots
 
@@ -46,7 +68,7 @@ python -m uvicorn ops.api:create_app --factory --reload
 
 The bootstrap prompts for an administrator password (minimum 12 characters; no default password). Open http://127.0.0.1:8000 and sign in as `admin` with the password you chose. The `--demo` flag seeds two fictional branches, a supplier, five products and initial transactions in the Central branch. Without the flag, bootstrap creates an empty Central branch and admin. It refuses to run on an already-initialized user database.
 
-Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Inventory → Stock counts → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
+Workflow: **Overview → Point of sale → Returns → Cash register → Purchases → Purchase orders → Inventory → Stock counts → Transfers → Activity → Administration.** Add a second account with a branch assignment to exercise access controls. A demo database is local and does not need a paid service.
 
 Environment:
 - `EM_DB`: database path, default `data/operations.db`, relative to the v2 working directory; or a PostgreSQL connection URI.
@@ -116,8 +138,8 @@ flowchart LR
 - Cookie credentials are HttpOnly, SameSite=Strict, opaque and hashed in storage. Mutations require the custom `X-EM-Request: 1` header; no cross-origin access is enabled. The login throttle is a local IP-window safeguard, not a hardened distributed rate limiter.
 - Reports use UTC calendar dates and present gross sales, refunds recognized on their own dates, and net sales rather than net profit. A late refund can make net sales negative for its return period. A supplier receipt records the inventory purchase value, not a payment; if money leaves the till, record the cash expense separately.
 - The shared catalog is global, but inventory, sales, receipts, expenses, shifts and branch audit records are filtered by branch. Global administrative audit is separate.
-- Schema v3 automatically migrates v1 and v2 databases under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
-- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. An explicit verified SQLite-to-PostgreSQL import is available for a new schema (alpha.6). Schema v3 adds count documents and adjustment movements; authenticated schema v2 upgrades transactionally on both SQLite and PostgreSQL.
+- Schema v4 automatically migrates v1, v2 and v3 SQLite databases under a write lock; previous IDs and records are preserved. Legacy expenses get synthetic references; back up your database before any upgrade.
+- SQLite remains the default. PostgreSQL starts from a new, versioned schema; the same business operation tests run against both engines in CI. An explicit verified SQLite-to-PostgreSQL import is available for a new schema (alpha.6). Schema v4 adds purchase orders and receipt links; existing PostgreSQL v2/v3 schemas upgrade transactionally.
 - No real payment processor, tax engine, payroll, customer data or business-specific credentials.
 
 ## Authorization matrix
@@ -190,7 +212,7 @@ python -m ops.recovery verify --bundle backups/snapshot-001
 python -m ops.recovery restore --bundle backups/snapshot-001 --target recovery/restored.db
 ```
 
-Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts schema v2 and v3 SQLite bundles and does not restore PostgreSQL directly; the separate alpha.6 import utility supports SQLite-to-PostgreSQL. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
+Inspect the verification report. Stop the local app before changing its database configuration; point `EM_DB` at the new recovered file only after checking business data. The command refuses existing destinations and sidecars, never overwrites an existing backup, and restores the verified image through an atomic no-overwrite hard link (requires a supporting filesystem). An interrupted or incomplete snapshot is refused. The utility accepts schema v2, v3 and v4 SQLite bundles and does not restore PostgreSQL directly; the separate alpha.6 import utility supports SQLite-to-PostgreSQL. Store private backups in access-controlled storage; a checksum detects accidental corruption, not deliberate tampering with both files. Backups include password hashes and business records and are not encrypted; do not commit them to GitHub. No automatic retention, offsite copy or production disaster-recovery guarantee is provided.
 
 Seven new tests exercise a recovered authenticated API, inventory parity, WAL consistency, corruption, malformed/foreign schemas, symlinks and no-overwrite behavior. The suite always exercises SQLite recovery, including when CI also runs operations against PostgreSQL.
 

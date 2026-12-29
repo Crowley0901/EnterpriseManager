@@ -135,3 +135,19 @@ class StockCount(Input):
         if len({line.product_id for line in self.lines}) != len(self.lines):
             raise ValueError("Count each product only once.")
         return self
+
+class PurchaseOrder(Receipt):
+    note: Annotated[str, StringConstraints(strip_whitespace=True,max_length=240)] = ""
+
+class OrderDelivery(Input):
+    reference: Ref
+    lines: Annotated[list[SaleLine],Field(min_length=1,max_length=100)]
+
+    @model_validator(mode="after")
+    def unique_products(self):
+        if len({line.product_id for line in self.lines}) != len(self.lines):
+            raise ValueError("Combine duplicate product lines.")
+        return self
+
+class OrderCancellation(Input):
+    reason: Annotated[str,StringConstraints(strip_whitespace=True,min_length=4,max_length=240)]

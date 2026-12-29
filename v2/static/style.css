@@ -29,3 +29,16 @@ progress.track{width:100%;border:0;appearance:none}progress.track::-webkit-progr
 #count-history table td{white-space:normal;overflow-wrap:anywhere}
 #count-history table th{white-space:normal}
 #count-detail h3{overflow-wrap:anywhere}
+
+/* Purchase order detail: commitment, delivery controls and receipt evidence. */
+#order-detail{min-width:0}
+#order-detail .panel>p{overflow-wrap:anywhere;margin-bottom:16px}
+#order-detail .panel>.grid.two{border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+#order-detail .panel>h3{margin-top:20px;margin-bottom:10px}
+#order-detail details{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:8px}
+#order-detail summary{cursor:pointer;font-weight:650;color:var(--teal)}
+#order-detail details p{margin:8px 0;overflow-wrap:anywhere}
+#order-lines{margin-top:12px}
+#new-order{align-content:start}
+#older-orders,#latest-orders,#older-receipts,#latest-receipts{margin-top:10px}
+@media(min-width:701px){.sidebar nav{overflow-y:auto;min-height:0}}

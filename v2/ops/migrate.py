@@ -25,7 +25,9 @@ ORDER=(
     ("expenses",("id",)),("stock_transfers",("id",)),
     ("transfer_lines",("transfer_id","product_id")),("sale_returns",("id",)),
     ("return_lines",("return_id","product_id")),("stock_counts",("id",)),
-    ("stock_count_lines",("count_id","product_id")),("ledger",("id",)),
+    ("stock_count_lines",("count_id","product_id")),
+    ("purchase_orders",("id",)),("purchase_order_lines",("order_id","product_id")),
+    ("purchase_order_receipts",("receipt_id",)),("ledger",("id",)),
     ("audit",("id",)),("sessions",("token_hash",)),("login_limits",("client",)),
 )
 SCHEMA_NAME=re.compile(r"[a-z][a-z0-9_]{2,47}\Z")

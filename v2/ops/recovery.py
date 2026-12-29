@@ -21,7 +21,8 @@ MANIFEST="manifest.json"
 TABLES_V2={"branches","users","sessions","login_limits","products","stock","suppliers",
         "shifts","sales","sale_lines","receipts","receipt_lines","expenses","ledger",
         "audit","stock_transfers","transfer_lines","sale_returns","return_lines"}
-TABLES=TABLES_V2 | {"stock_counts","stock_count_lines"}
+TABLES_V3=TABLES_V2 | {"stock_counts","stock_count_lines"}
+TABLES=TABLES_V3 | {"purchase_orders","purchase_order_lines","purchase_order_receipts"}
 MAX_MANIFEST=16384
 
 class RecoveryError(Exception):
@@ -50,10 +51,10 @@ def read_only(path, *, immutable=False):
 
 def check_database(conn, *, sanitized=False):
     version=conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (2,LATEST_VERSION):
+    if version not in (2,3,LATEST_VERSION):
         raise RecoveryError("Unsupported SQLite application schema version.")
     present={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    tables=TABLES_V2 if version==2 else TABLES
+    tables={2:TABLES_V2,3:TABLES_V3,LATEST_VERSION:TABLES}[version]
     if not tables.issubset(present):
         raise RecoveryError("Database does not contain the complete operations schema.")
     if conn.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
@@ -122,7 +123,7 @@ def verify(bundle):
         m=json.loads(path.read_text(encoding="utf-8"))
     except (ValueError,UnicodeError) as exc:
         raise RecoveryError("Invalid snapshot manifest.") from exc
-    if not isinstance(m,dict) or m.get("format")!=FORMAT or m.get("application")!="Enterprise Manager v2" or m.get("schema_version") not in (2,LATEST_VERSION) or m.get("file")!=DATA:
+    if not isinstance(m,dict) or m.get("format")!=FORMAT or m.get("application")!="Enterprise Manager v2" or m.get("schema_version") not in (2,3,LATEST_VERSION) or m.get("file")!=DATA:
         raise RecoveryError("Unsupported or incomplete snapshot manifest.")
     if {p.name for p in bundle.iterdir()}!={DATA,MANIFEST}:
         raise RecoveryError("Snapshot directory contains unexpected files.")

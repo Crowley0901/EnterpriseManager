@@ -70,6 +70,14 @@ class PostgreSQLImportTests(unittest.TestCase):
         line["counted_quantity"]=line["expected_quantity"]+1
         count=self.original.post("/api/branches/1/stock-counts",json={"reference":"IMPORT-COUNT","reason":"Fictional inventory count","lines":[line]})
         self.assertEqual(count.status_code,201)
+        root="/api/branches/1/purchase-orders"
+        order=self.original.post(root,json={"reference":"PO-IMPORT","supplier_id":1,"lines":[{"product_id":1,"quantity":5,"cost_cents":100}]})
+        self.assertEqual(order.status_code,201,order.text)
+        ident=order.json()["id"]
+        received=self.original.post(root+f"/{ident}/deliveries",json={"reference":"DEL-IMPORT","lines":[{"product_id":1,"quantity":2}]})
+        self.assertEqual(received.status_code,201,received.text)
+        original_order=self.original.get(root+f"/{ident}").json()
+        original_receipts=self.original.get(root+f"/{ident}/receipts").json()
         original_inventory=self.original.get("/api/branches/1/inventory").json()
         today=datetime.now(timezone.utc).date().isoformat()
         report_params={"start":today,"end":today}
@@ -88,6 +96,15 @@ class PostgreSQLImportTests(unittest.TestCase):
         self.assertEqual(restored.post("/api/auth/login",json={"username":"owner","password":PASSWORD}).status_code,200)
         self.assertEqual(restored.get("/api/branches/1/inventory").json(),original_inventory)
         self.assertEqual(restored.get("/api/branches/1/report",params=report_params).json(),original_report)
+        self.assertEqual(restored.get(root+f"/{ident}").json(),original_order)
+        self.assertEqual(restored.get(root+f"/{ident}/receipts").json(),original_receipts)
+        self.assertEqual(restored.post(root+f"/{ident}/deliveries",json={"reference":"DEL-IMPORT","lines":[{"product_id":1,"quantity":2}]}).status_code,200)
+        final=restored.post(root+f"/{ident}/deliveries",json={"reference":"AFTER-DEL-IMPORT","lines":[{"product_id":1,"quantity":3}]})
+        self.assertEqual(final.status_code,201,final.text)
+        self.assertEqual(final.json()["order"]["status"],"received")
+        next_order=restored.post(root,json={"reference":"PO-AFTER-IMPORT","supplier_id":1,"lines":[{"product_id":1,"quantity":1,"cost_cents":100}]})
+        self.assertEqual(next_order.status_code,201,next_order.text)
+        self.assertGreater(next_order.json()["id"],ident)
         count_detail=restored.get("/api/branches/1/stock-counts/"+str(count.json()["id"])).json()
         self.assertEqual(count_detail["lines"],count.json()["lines"])
         next_snapshot=restored.get("/api/branches/1/stock-counts/snapshot").json()[0]
@@ -109,8 +126,11 @@ class PostgreSQLImportTests(unittest.TestCase):
             conn.execute(self.sql.SQL("CREATE SCHEMA {}").format(self.sql.Identifier(self.schema)))
         db=Database(self.scoped)
         db.init()
-        # Remove the v3 additions to simulate an existing v2 instance with data.
+        # Remove the v4 and v3 additions to simulate an existing v2 instance with data.
         with db.write() as conn:
+            conn.execute("DROP TABLE purchase_order_receipts")
+            conn.execute("DROP TABLE purchase_order_lines")
+            conn.execute("DROP TABLE purchase_orders")
             conn.execute("DROP TABLE stock_count_lines")
             conn.execute("DROP TABLE stock_counts")
             conn.execute("DROP INDEX ledger_product_version")
@@ -127,7 +147,26 @@ class PostgreSQLImportTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT delta FROM ledger WHERE id=1").fetchone()[0],5)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM stock_counts").fetchone()[0],0)
 
-    def test_legacy_sqlite_bundle_imports_into_v3(self):
+    def test_existing_postgres_v3_schema_upgrades_without_losing_count_history(self):
+        with self.psycopg.connect(PG,autocommit=True) as conn:
+            conn.execute(self.sql.SQL("CREATE SCHEMA {}").format(self.sql.Identifier(self.schema)))
+        db=Database(self.scoped);db.init()
+        with db.write() as conn:
+            for table in ("purchase_order_receipts","purchase_order_lines","purchase_orders"):
+                conn.execute("DROP TABLE "+table)
+            conn.execute("UPDATE em_schema_version SET version=3")
+            conn.execute("INSERT INTO branches(name) VALUES('Prior')")
+            conn.execute("INSERT INTO users(username,password_hash,role) VALUES('prior','test-only','admin')")
+            conn.execute("INSERT INTO products(sku,name,price_cents,reorder_level) VALUES('OLD','Prior product',100,1)")
+            conn.execute("INSERT INTO stock_counts(branch_id,user_id,reference,request_hash,reason,created_at) VALUES(1,1,'PREVIOUS','hash','Prior count','2026-01-01')")
+            conn.execute("INSERT INTO stock_count_lines VALUES(1,1,3,2,0)")
+        db.init();db.init()
+        with db.read() as conn:
+            self.assertEqual(conn.execute("SELECT version FROM em_schema_version").fetchone()[0],LATEST_VERSION)
+            self.assertEqual(conn.execute("SELECT counted_quantity FROM stock_count_lines WHERE count_id=1").fetchone()[0],2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM purchase_orders").fetchone()[0],0)
+
+    def test_legacy_sqlite_bundle_imports_into_current_schema(self):
         path=self.root/"old.db"
         conn=Database(path).connect()
         try:

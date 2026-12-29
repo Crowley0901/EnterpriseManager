@@ -5,11 +5,13 @@ A full-stack portfolio demo for inventory, sales and stock operations. The origi
 
 ## Latest engineering milestone — v2
 
-**[Enterprise Manager 2.0 — Operations Platform](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2)** · Alpha 7, separate local development application.
+**[Enterprise Manager 2.0 — Operations Platform](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2)** · Alpha 8, separate local development application.
 
 Authenticated sales, inventory, purchasing, transfers, returns, cash reconciliation, physical stock counts with atomic ledger adjustments and stale-count detection, report export, verified SQLite backup/recovery and transactional migration into a new PostgreSQL schema.
 
-**Verification:** 76 distinct passing checks (66 SQLite/API, 5 PostgreSQL-specific, 5 Chromium); 52 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52423928240).
+**New in Alpha 8:** branch purchase commitments, partial deliveries at agreed prices, cancellation of unreceived balances, linked receipt and ledger evidence, and schema v4 recovery/import verification. [Purchase order technical notes](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2#purchase-order-workflow-alpha8) · [Verified purchase order capture](https://github.com/Crowley0901/EnterpriseManager/blob/c49177f80516c1bdf09f3549743558ae58939ff9/v2/docs/screenshots/purchase-orders.png).
+
+**Verification:** 88 distinct passing checks (75 SQLite/API, 6 PostgreSQL-specific, 7 Chromium); 59 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52575957968).
 
 The v2 operations-report CSV format is consumed by DataFlow's strict operational contract, with verified financial reconciliation and SQLite publication. [Cross-project integration case study](https://github.com/Crowley0901/DataFlow/tree/v2/pipeline-workbench/v2#operational-data-interoperability-alpha-8) · [Integration CI](https://github.com/Crowley0901/DataFlow/actions/runs/52559490000).
 

@@ -9,9 +9,9 @@ A full-stack portfolio demo for inventory, sales and stock operations. The origi
 
 Authenticated sales, inventory, purchasing, transfers, returns, cash reconciliation, physical stock counts with atomic ledger adjustments and stale-count detection, report export, verified SQLite backup/recovery and transactional migration into a new PostgreSQL schema.
 
-**Verification:** 76 distinct passing checks (66 SQLite/API, 5 PostgreSQL-specific, 5 Chromium); 52 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52422650967).
+**Verification:** 76 distinct passing checks (66 SQLite/API, 5 PostgreSQL-specific, 5 Chromium); 52 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52423928240).
 
-[Architecture, setup and limitations](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2#architecture) · [Source code](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2) · [Browser captures](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2/docs/screenshots) · [Development pull request](https://github.com/Crowley0901/EnterpriseManager/pull/1)
+[Architecture, setup and limitations](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2#architecture) · [Source code](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2) · [Browser captures](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2/docs/screenshots) · [Physical reconciliation capture](https://github.com/Crowley0901/EnterpriseManager/blob/8541c97b3bd8008210ef8b19faf53987945d8d44/v2/docs/screenshots/stock-counts.png) · [Development pull request](https://github.com/Crowley0901/EnterpriseManager/pull/1)
 
 ![Enterprise Manager 2.0 — Operations Platform verified browser capture using fictional records](https://raw.githubusercontent.com/Crowley0901/EnterpriseManager/v2/operations-platform/v2/docs/screenshots/overview.png)
 

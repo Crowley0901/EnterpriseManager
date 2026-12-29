@@ -5,11 +5,11 @@ A full-stack portfolio demo for inventory, sales and stock operations. The origi
 
 ## Latest engineering milestone — v2
 
-**[Enterprise Manager 2.0 — Operations Platform](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2)** · Alpha 6, separate local development application.
+**[Enterprise Manager 2.0 — Operations Platform](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2)** · Alpha 7, separate local development application.
 
-Authenticated sales, inventory, purchasing, transfers, returns, cash reconciliation, report export, verified SQLite backup/recovery and transactional migration into a new PostgreSQL schema.
+Authenticated sales, inventory, purchasing, transfers, returns, cash reconciliation, physical stock counts with atomic ledger adjustments and stale-count detection, report export, verified SQLite backup/recovery and transactional migration into a new PostgreSQL schema.
 
-**Verification:** 63 distinct passing checks (56 SQLite/API, 3 PostgreSQL import, 4 Chromium); 44 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52412271285).
+**Verification:** 76 distinct passing checks (66 SQLite/API, 5 PostgreSQL-specific, 5 Chromium); 52 operation tests were also repeated on PostgreSQL 16. [View successful CI run](https://github.com/Crowley0901/EnterpriseManager/actions/runs/52422650967).
 
 [Architecture, setup and limitations](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2#architecture) · [Source code](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2) · [Browser captures](https://github.com/Crowley0901/EnterpriseManager/tree/v2/operations-platform/v2/docs/screenshots) · [Development pull request](https://github.com/Crowley0901/EnterpriseManager/pull/1)
 
